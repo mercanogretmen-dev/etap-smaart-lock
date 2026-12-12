@@ -12,7 +12,7 @@ import tarfile
 import tempfile
 import shutil
 
-VERSION = "0.9.0"
+VERSION = "0.10.0"
 PACKAGE_NAME = "tahta-kilit"
 DEB_FILENAME = f"{PACKAGE_NAME}_{VERSION}_all.deb"
 
@@ -246,6 +246,27 @@ exec bash /opt/etap-smartlock/kaldir_pardus.sh "$@"
         generic_deb = os.path.join(BASE_DIR, "tahta-kilit.deb")
         shutil.copyfile(output_deb, legacy_deb)
         shutil.copyfile(output_deb, generic_deb)
+
+        # Render sunucusundan doğrudan istemci güncelleme dağıtımı için server/releases senkronizasyonu
+        import hashlib
+        import json as _json
+        releases_dir = os.path.join(BASE_DIR, "server", "releases")
+        os.makedirs(releases_dir, exist_ok=True)
+        rel_code_path = os.path.join(releases_dir, "kilit_ekrani.py")
+        with open(rel_code_path, "wb") as rf:
+            rf.write(kilit_py)
+
+        ver_src = os.path.join(BASE_DIR, "version.json")
+        ver_payload = {"version": f"v{VERSION}", "app_name": "Tahta Kilit"}
+        if os.path.isfile(ver_src):
+            with open(ver_src, "r", encoding="utf-8") as vf:
+                ver_payload = _json.load(vf) or ver_payload
+        ver_payload["version"] = f"v{VERSION}"
+        ver_payload["sha256"] = hashlib.sha256(kilit_py).hexdigest()
+        ver_payload["size_bytes"] = len(kilit_py)
+        with open(os.path.join(releases_dir, "version.json"), "w", encoding="utf-8") as rvf:
+            _json.dump(ver_payload, rvf, ensure_ascii=False, indent=2)
+        print(f"[OK] server/releases senkronize edildi ({len(kilit_py)} B, sha256={ver_payload['sha256'][:12]}...)")
 
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)

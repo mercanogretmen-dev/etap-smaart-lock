@@ -27,6 +27,7 @@ os.makedirs(DATA_DIR, exist_ok=True)
 SETTINGS_FILE = os.path.join(DATA_DIR, "settings.json")
 UPLOAD_DIR = os.path.join(DATA_DIR, "uploads")
 os.makedirs(UPLOAD_DIR, exist_ok=True)
+RELEASES_DIR = os.path.join(CURRENT_DIR, "releases")
 
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # 25 MB
 UPLOAD_TTL_SECONDS = 900  # 15 dakika
@@ -35,8 +36,41 @@ DEFAULT_SCHOOL_NAME = "T.C. MİLLÎ EĞİTİM BAKANLIĞI — ETKİLEŞİMLİ TAH
 ALLOWED_FILE_EXTENSIONS = {
     ".pdf", ".ppt", ".pptx", ".doc", ".docx", ".xls", ".xlsx",
     ".mp3", ".wav", ".ogg", ".m4a", ".mp4", ".webm", ".mkv", ".mov",
-    ".jpg", ".jpeg", ".png", ".txt", ".zip",
+    ".jpg", ".jpeg", ".png", ".txt",
 }
+
+
+def validate_file_magic_bytes(ext: str, header: bytes) -> bool:
+    """Yüklenen dosyanın ilk baytlarının belirtilen uzantıyla uyumlu olup olmadığını doğrular."""
+    if not header:
+        return False
+    e = (ext or "").lower()
+    if e == ".pdf":
+        return header.startswith(b"%PDF-")
+    if e == ".png":
+        return header.startswith(b"\x89PNG\r\n\x1a\n")
+    if e in (".jpg", ".jpeg"):
+        return header.startswith(b"\xff\xd8\xff")
+    if e in (".docx", ".pptx", ".xlsx"):
+        return header.startswith((b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08"))
+    if e in (".doc", ".ppt", ".xls"):
+        return header.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1")
+    if e == ".mp3":
+        return header.startswith(b"ID3") or (len(header) >= 2 and header[0] == 0xFF and (header[1] & 0xE0) == 0xE0)
+    if e == ".wav":
+        return len(header) >= 12 and header[:4] == b"RIFF" and header[8:12] == b"WAVE"
+    if e == ".ogg":
+        return header.startswith(b"OggS")
+    if e in (".mp4", ".m4a", ".mov"):
+        return len(header) >= 12 and (
+            b"ftyp" in header[4:12]
+            or (e == ".mov" and header[4:8] in (b"moov", b"mdat", b"wide", b"free"))
+        )
+    if e in (".webm", ".mkv"):
+        return header.startswith(b"\x1a\x45\xdf\xa3")
+    if e == ".txt":
+        return b"\x00" not in header
+    return False
 
 
 def sanitize_filename(name: str) -> str:
@@ -60,7 +94,7 @@ logger = logging.getLogger("ETAP-Server")
 _enable_docs = getattr(config, "ENABLE_API_DOCS", False)
 app = FastAPI(
     title="ETAP Akıllı Kilit & Mobil Yönetim Sistemi",
-    version="0.9.0",
+    version="0.10.0",
     docs_url="/docs" if _enable_docs else None,
     redoc_url="/redoc" if _enable_docs else None,
     openapi_url="/openapi.json" if _enable_docs else None,
@@ -816,6 +850,100 @@ class PinUpdateRequest(BaseModel):
     new_teacher_pin: Optional[str] = None
     new_admin_pin: Optional[str] = None
 
+
+class ProvisionKeyRequest(BaseModel):
+    admin_pin: Optional[str] = ""
+    board_key: str
+    sync_totp: bool = True
+
+
+# -------------------------------------------------------------
+# 🔐 RFC 6238 Kriptografik TOTP & İmzalı QR Doğrulama Yardımcıları
+# -------------------------------------------------------------
+def get_totp_secret() -> str:
+    """Okula özel gizli TOTP tohumunu döner (TOTP_SECRET yoksa SECRET_SALT üzerinden deterministik türetir)."""
+    env_secret = getattr(config, "TOTP_SECRET", "").strip()
+    if env_secret:
+        return env_secret
+    return hashlib.sha256(f"etap-totp-v2:{config.SECRET_SALT}".encode("utf-8")).hexdigest()[:32]
+
+
+def generate_totp_code(secret: str, timestamp: Optional[float] = None, digits: int = 6, period: int = 30) -> str:
+    """RFC 6238 HMAC-SHA256 standardıyla zaman tabanlı tek kullanımlık PIN üretir."""
+    if not secret:
+        return ""
+    ts = time.time() if timestamp is None else float(timestamp)
+    counter = int(ts) // period
+    msg = counter.to_bytes(8, "big")
+    digest = hmac.new(secret.encode("utf-8"), msg, hashlib.sha256).digest()
+    offset = digest[-1] & 0x0F
+    code_int = int.from_bytes(digest[offset:offset + 4], "big") & 0x7FFFFFFF
+    return str(code_int % (10 ** digits)).zfill(digits)
+
+
+def verify_totp_code(entered: str, secret: str, timestamp: Optional[float] = None, window: int = 1, digits: int = 6, period: int = 30) -> bool:
+    """Girilen TOTP kodunu ±window periyot toleransıyla sabit zamanlı doğrular."""
+    clean = (entered or "").strip()
+    if not clean or not secret or not clean.isdigit():
+        return False
+    base_ts = time.time() if timestamp is None else float(timestamp)
+    for delta in range(-window, window + 1):
+        candidate = generate_totp_code(secret, timestamp=base_ts + (delta * period), digits=digits, period=period)
+        if candidate and hmac.compare_digest(clean, candidate):
+            return True
+    return False
+
+
+def sign_qr_timestamp(board_id: str, ts: int, secret: str) -> str:
+    """Tahta QR kodu için zaman damgalı HMAC-SHA256 imza üretir."""
+    return hmac.new(secret.encode("utf-8"), f"qr:{board_id}:{ts}".encode("utf-8"), hashlib.sha256).hexdigest()[:16]
+
+
+def verify_qr_token(board_id: str, qr_token: str) -> bool:
+    """Telefondan gelen t.sig biçimli QR token'ını süre ve kriptografik imza açısından doğrular."""
+    clean = (qr_token or "").strip()
+    if "." not in clean:
+        return False
+    ts_str, sig = clean.split(".", 1)
+    try:
+        ts_val = int(ts_str)
+    except ValueError:
+        return False
+    if not sig:
+        return False
+
+    validity = max(10, int(getattr(config, "QR_VALIDITY_SECONDS", 45)))
+    if abs(time.time() - ts_val) > validity:
+        return False
+
+    secrets_to_try = [get_totp_secret()]
+    bkey = getattr(config, "BOARD_API_KEY", "").strip()
+    if bkey:
+        secrets_to_try.append(bkey)
+
+    for sec in secrets_to_try:
+        expected = sign_qr_timestamp(board_id, ts_val, sec)
+        if hmac.compare_digest(sig, expected):
+            return True
+    return False
+
+
+def _require_board_key_http(request: Request):
+    """BOARD_API_KEY tanımlıysa HTTP isteklerinde X-Board-Key veya ?key= doğrulaması yapar."""
+    required_key = getattr(config, "BOARD_API_KEY", "").strip()
+    if not required_key:
+        return
+    provided = (
+        request.headers.get("x-board-key")
+        or request.query_params.get("key")
+        or ""
+    ).strip()
+    if not provided or not hmac.compare_digest(provided, required_key):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Yetkisiz tahta anahtarı!"
+        )
+
 # -------------------------------------------------------------
 # 🌐 WebSocket Uç Noktası (Pardus ETAP Tahtaları Buraya Bağlanır)
 # -------------------------------------------------------------
@@ -887,6 +1015,7 @@ async def websocket_board_endpoint(websocket: WebSocket, board_id: str, name: Op
             "school_name_custom": manager.school_name_custom,
             "teacher_pin": sync_teacher_pin,
             "teacher_pin_custom": manager.teacher_pin_custom,
+            "totp_secret": get_totp_secret() if required_key else "",
             "message": f"Bağlantı kuruldu: {manager.board_names.get(board_id, initial_name)}"
         }))
 
@@ -970,6 +1099,7 @@ async def verify_teacher_pin(req: TeacherVerifyRequest, request: Request):
     return {
         "success": True,
         "token": create_teacher_session_token(ttl_seconds=86400 * 7),
+        "totp_secret": get_totp_secret(),
         "expires_in": 86400 * 7,
         "message": "Öğretmen doğrulandı."
     }
@@ -987,6 +1117,20 @@ async def unlock_board(req: UnlockRequest, request: Request):
             detail=f"'{req.board_id}' isimli tahta şu anda çevrimdışı! (İnterneti veya kilit programı kapalı olabilir)"
         )
 
+    # 2.1 İmzalı QR doğrulaması ve isteğe bağlı yalnızca-QR politikası
+    qr_tok = (req.qr_token or "").strip()
+    if qr_tok:
+        if not verify_qr_token(target_id, qr_tok):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="QR kod geçersiz veya süresi dolmuş! Lütfen tahtadaki güncel QR kodu tekrar okutun."
+            )
+    elif getattr(config, "REQUIRE_QR_FOR_UNLOCK", False):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Bu okulda kilit açmak için tahtadaki güncel QR kodu okutmanız gereklidir!"
+        )
+
     # 3. Tahtaya WebSocket üzerinden kilit açma emri gönder
     board_name = manager.board_names.get(target_id, target_id)
     sent = await manager.send_to_board(target_id, {
@@ -1000,6 +1144,7 @@ async def unlock_board(req: UnlockRequest, request: Request):
         return {
             "success": True,
             "teacher_token": create_teacher_session_token(ttl_seconds=86400 * 7),
+            "totp_secret": get_totp_secret(),
             "message": f"{board_name} tahtasının kilidi başarıyla açıldı! 🔓"
         }
     else:
@@ -1032,6 +1177,7 @@ async def lock_board(req: LockRequest, request: Request):
         return {
             "success": True,
             "teacher_token": create_teacher_session_token(ttl_seconds=86400 * 7),
+            "totp_secret": get_totp_secret(),
             "message": f"{board_name} tahtası kilitlendi! 🔒"
         }
     else:
@@ -1522,6 +1668,104 @@ async def update_single_board(req: BoardUpdateRequest, request: Request):
         "message": f"'{manager.board_names.get(target_id, target_id)}' tahtasına uzaktan güncelleme komutu gönderildi! 🔄"
     }
 
+
+@app.post("/api/bulk/provision-key")
+async def bulk_provision_board_key(req: ProvisionKeyRequest, request: Request):
+    """Bağlı tüm tahtalara gizli BOARD_API_KEY (tahta_anahtar) ve TOTP tohumunu tek tıkla dağıtır."""
+    require_admin_auth(request, req.admin_pin)
+
+    clean_key = (req.board_key or "").strip()
+    if not re.fullmatch(r"[\x21-\x7e]{8,64}", clean_key):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Tahta anahtarı 8 ile 64 karakter arasında olmalı ve boşluk içermemelidir!"
+        )
+
+    totp_sec = get_totp_secret() if req.sync_totp else ""
+    count = await manager.broadcast_all({
+        "action": "provision_security",
+        "board_key": clean_key,
+        "totp_secret": totp_sec,
+        "timestamp": time.time(),
+    })
+
+    return {
+        "success": True,
+        "count": count,
+        "message": f"{count} bağlı tahtaya gizli anahtar ve TOTP tohumu kaydedildi! Şimdi Render Environment → BOARD_API_KEY alanına bu anahtarı girebilirsiniz."
+    }
+
+
+def _resolve_release_files() -> tuple:
+    """Sunucu üzerindeki istemci sürüm/kod dosyalarının yollarını bulur (server/releases öncelikli)."""
+    rel_ver = os.path.join(RELEASES_DIR, "version.json")
+    rel_code = os.path.join(RELEASES_DIR, "kilit_ekrani.py")
+    if os.path.isfile(rel_ver) and os.path.isfile(rel_code):
+        return rel_ver, rel_code
+
+    root_dir = os.path.dirname(CURRENT_DIR)
+    fallback_ver = os.path.join(root_dir, "version.json")
+    fallback_code = os.path.join(root_dir, "client-tahta", "kilit_ekrani.py")
+    return fallback_ver, fallback_code
+
+
+@app.get("/api/client/version")
+async def get_client_release_info(request: Request):
+    """Tahta istemcisi için Render üzerinden SHA-256 ve HMAC imzalı sürüm bilgisini döner."""
+    _require_board_key_http(request)
+    ver_path, code_path = _resolve_release_files()
+    if not os.path.isfile(ver_path) or not os.path.isfile(code_path):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Sunucuda istemci güncelleme paketi bulunamadı."
+        )
+
+    try:
+        with open(ver_path, "r", encoding="utf-8") as vf:
+            ver_data = json.load(vf) or {}
+        with open(code_path, "rb") as cf:
+            code_bytes = cf.read()
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Sürüm dosyası okunamadı: {e}"
+        )
+
+    sha256_hex = hashlib.sha256(code_bytes).hexdigest()
+    hmac_key = getattr(config, "BOARD_API_KEY", "").strip() or get_totp_secret()
+    ver_str = str(ver_data.get("version", "")).strip()
+    hmac_sig = hmac.new(
+        hmac_key.encode("utf-8"),
+        f"{ver_str}:{sha256_hex}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+
+    return {
+        "success": True,
+        "version": ver_str,
+        "sha256": sha256_hex,
+        "size_bytes": len(code_bytes),
+        "hmac_sig": hmac_sig,
+        "download_path": "/api/client/download",
+    }
+
+
+@app.get("/api/client/download")
+async def download_client_release(request: Request):
+    """Tahta istemcisi için doğrulanmış güncel kilit_ekrani.py dosyasını indirir."""
+    _require_board_key_http(request)
+    _, code_path = _resolve_release_files()
+    if not os.path.isfile(code_path):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Güncelleme dosyası bulunamadı."
+        )
+    return FileResponse(
+        code_path,
+        filename="kilit_ekrani.py",
+        media_type="text/x-python",
+    )
+
 # -------------------------------------------------------------
 # 📁 Yönetici Panelinden Tahta Masaüstüne Dosya Gönderme API'leri
 # -------------------------------------------------------------
@@ -1566,11 +1810,22 @@ async def send_file_to_boards(
     total_bytes = 0
 
     try:
+        first_chunk_checked = False
         with open(disk_path, "wb") as out_f:
             while True:
                 chunk = await file.read(65536)
                 if not chunk:
                     break
+                if not first_chunk_checked:
+                    first_chunk_checked = True
+                    if not validate_file_magic_bytes(ext, chunk[:64]):
+                        out_f.close()
+                        if os.path.isfile(disk_path):
+                            os.remove(disk_path)
+                        raise HTTPException(
+                            status_code=status.HTTP_400_BAD_REQUEST,
+                            detail="Dosya içeriği uzantısıyla uyuşmuyor! Güvenlik nedeniyle reddedildi."
+                        )
                 total_bytes += len(chunk)
                 if total_bytes > MAX_UPLOAD_BYTES:
                     out_f.close()
@@ -1653,8 +1908,9 @@ async def send_file_to_boards(
 
 
 @app.get("/api/files/download/{file_id}")
-async def download_uploaded_file(file_id: str):
-    """Tahtaların masaüstüne kaydetmek üzere geçici dosyayı indirir."""
+async def download_uploaded_file(file_id: str, request: Request):
+    """Tahtaların masaüstüne kaydetmek üzere geçici dosyayı indirir (BOARD_API_KEY aktifse doğrular)."""
+    _require_board_key_http(request)
     if not re.fullmatch(r"[A-Za-z0-9_-]+", file_id or ""):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Dosya bulunamadı.")
 

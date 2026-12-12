@@ -1,13 +1,13 @@
 {
-  "version": "v0.9.0",
+  "version": "v0.10.0",
   "app_name": "Tahta Kilit",
   "release_date": "2026-12-12",
-  "description": "Faz 1 Güvenlik Sertleştirme: Proxy-güvenli IP Rate Limit + Global Hız Sınırı, PBKDF2-HMAC-SHA256 Şifre Özetleme, Alfanümerik İdare Şifresi, Yetkili /api/boards + X-Teacher-Token, DOM XSS & Yerel QR Kütüphanesi, CSP, Swagger Gizleme ve Non-Root Docker.",
+  "description": "Faz 2 Güvenlik Sertleştirme: Gizli Tohumlu RFC 6238 HMAC-SHA256 TOTP (6 Hane), İmzalı & Zaman Damgalı QR Doğrulaması, Tek Tıkla Tahta Anahtarı & TOTP Dağıtımı, Render Üzerinden SHA-256/HMAC İmzalı Güncelleme ve Dosya Magic-Byte Sertleştirmesi.",
   "changelog": [
-    "PBKDF2-HMAC-SHA256 (200.000 tur + rastgele 16 bayt tuz) şifre özetleme ve 4-32 karakter alfanümerik İdare şifresi desteği eklendi.",
-    "X-Forwarded-For spoofing açığı kapatılarak proxy-güvenli IP tespiti ve dağıtık denemelere karşı global hız sınırı (RateLimiter) devreye alındı.",
-    "GET /api/boards uç noktası Öğretmen (X-Teacher-Token) veya İdare (X-Admin-Token) yetki korumasına alındı; /docs, /redoc ve /openapi.json üretimde kapatıldı.",
-    "İdare panelindeki DOM XSS (inline onclick) riski tamamen temizlendi, harici CDN (unpkg) yerine yerel /vendor/html5-qrcode.min.js ve katı Content-Security-Policy (CSP) eklendi.",
-    "Korumasız WebSocket el sıkışmalarında düz metin öğretmen PIN sızıntısı kesildi; board_id doğrulama, bağlantı sınırları, non-root Docker ve render.yaml gizli temizliği uygulandı."
+    "Açık 7919/104729 TOTP formülü tamamen kaldırıldı; okula özel gizli tohumlu (TOTP_SECRET) 6 haneli RFC 6238 HMAC-SHA256 TOTP sistemine geçildi.",
+    "Tahta QR kodlarına zaman damgalı HMAC imza (?t=...&sig=...) eklendi; sunucuda geçerlilik süresi ve isteğe bağlı REQUIRE_QR_FOR_UNLOCK politikası doğrulaması açıldı.",
+    "İdare paneline tek tıkla Tüm Tahtalara Gizli Anahtar (BOARD_API_KEY / tahta_anahtar) & TOTP Dağıtımı (POST /api/bulk/provision-key) eklendi.",
+    "Güncellemeler GitHub yerine doğrudan Render sunucusundan (/api/client/version ve /api/client/download) SHA-256 + HMAC imza doğrulamalı dağıtılmaya geçirildi; güvenli geçici dosya (tempfile) kullanımı eklendi.",
+    ".zip uzantısı dosya gönderme listesinden çıkarıldı, yüklemelere magic-bytes içerik doğrulaması, /api/files/download için BOARD_API_KEY kontrolü ve tahtada kendi sunucu adresi kilidi (is_trusted_download_url) eklendi."
   ]
 }

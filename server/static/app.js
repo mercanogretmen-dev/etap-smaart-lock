@@ -10,6 +10,7 @@ let selectedBoard = { id: "", name: "", status: "" };
 let isAdminAuthenticated = false;
 let adminSessionToken = "";
 let teacherSessionToken = localStorage.getItem("etap_teacher_token") || "";
+let totpSecret = localStorage.getItem("etap_totp_secret") || "";
 
 // Sayfa yüklendiğinde
 document.addEventListener("DOMContentLoaded", async () => {
@@ -38,8 +39,8 @@ document.addEventListener("DOMContentLoaded", async () => {
   renderAdminGateState();
   renderOfflineGateState();
 
-  // Eski sürümden kayıtlı öğretmen PIN'i varsa bir kez oturum bileti al
-  if (savedPin && !teacherSessionToken) {
+  // Eski sürümden kayıtlı öğretmen PIN'i varsa oturum bileti ve TOTP tohumunu al
+  if (savedPin && (!teacherSessionToken || !totpSecret)) {
     try {
       const vRes = await fetch("/api/teacher/verify", {
         method: "POST",
@@ -53,6 +54,11 @@ document.addEventListener("DOMContentLoaded", async () => {
           localStorage.setItem("etap_teacher_token", teacherSessionToken);
           localStorage.setItem("etap_teacher_verified", "true");
           renderOfflineGateState();
+        }
+        if (vData.totp_secret) {
+          totpSecret = vData.totp_secret;
+          localStorage.setItem("etap_totp_secret", totpSecret);
+          updateTotpCode();
         }
       }
     } catch (e) {}
@@ -156,6 +162,11 @@ async function verifyOfflineTabAccess() {
       if (data.token) {
         teacherSessionToken = data.token;
         localStorage.setItem("etap_teacher_token", teacherSessionToken);
+      }
+      if (data.totp_secret) {
+        totpSecret = data.totp_secret;
+        localStorage.setItem("etap_totp_secret", totpSecret);
+        updateTotpCode();
       }
       const teacherPinInput = document.getElementById("teacherPin");
       if (teacherPinInput) {
@@ -737,6 +748,11 @@ async function saveAndCollapseTeacherPin() {
         teacherSessionToken = data.token;
         localStorage.setItem("etap_teacher_token", teacherSessionToken);
       }
+      if (data.totp_secret) {
+        totpSecret = data.totp_secret;
+        localStorage.setItem("etap_totp_secret", totpSecret);
+        updateTotpCode();
+      }
       renderOfflineGateState();
       updateTeacherPinUI(false);
       fetchOnlineBoards();
@@ -813,11 +829,17 @@ function onQrCodeSuccess(decodedText) {
 
   stopCameraScanner();
 
+  let qrToken = "";
   try {
     if (decodedText.startsWith("etap://")) {
       const url = new URL(decodedText);
       const boardId = url.searchParams.get("board");
       const boardName = url.searchParams.get("name") || boardId;
+      const tParam = url.searchParams.get("t");
+      const sigParam = url.searchParams.get("sig");
+      if (tParam && sigParam) {
+        qrToken = `${tParam}.${sigParam}`;
+      }
       if (boardId) {
         selectTeacherBoard(boardId, boardName, "");
       }
@@ -830,14 +852,14 @@ function onQrCodeSuccess(decodedText) {
 
   showToast("Tahta algılandı! Açılıyor...", "success");
 
-  // Otomatik Kilidi Açmayı Tetikle
-  sendUnlock();
+  // Otomatik Kilidi Açmayı Tetikle (imzalı QR token varsa sunucuya ilet)
+  sendUnlock(qrToken);
 }
 
 // -------------------------------------------------------------
 // 🔓 Kilidi Aç & 🔒 Kilitle İstekleri
 // -------------------------------------------------------------
-async function sendUnlock() {
+async function sendUnlock(qrToken = "") {
   const boardId = getSelectedBoardId();
   const pin = document.getElementById("teacherPin").value.trim();
 
@@ -860,10 +882,14 @@ async function sendUnlock() {
   btn.textContent = "⏳ Açılıyor...";
 
   try {
+    const payload = { board_id: boardId, pin: pin };
+    if (qrToken) {
+      payload.qr_token = qrToken;
+    }
     const res = await fetch("/api/unlock", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ board_id: boardId, pin: pin })
+      body: JSON.stringify(payload)
     });
     const data = await res.json();
 
@@ -872,6 +898,11 @@ async function sendUnlock() {
       if (data.teacher_token) {
         teacherSessionToken = data.teacher_token;
         localStorage.setItem("etap_teacher_token", teacherSessionToken);
+      }
+      if (data.totp_secret) {
+        totpSecret = data.totp_secret;
+        localStorage.setItem("etap_totp_secret", totpSecret);
+        updateTotpCode();
       }
       renderOfflineGateState();
       showToast(data.message, "success");
@@ -922,6 +953,11 @@ async function sendLock() {
       if (data.teacher_token) {
         teacherSessionToken = data.teacher_token;
         localStorage.setItem("etap_teacher_token", teacherSessionToken);
+      }
+      if (data.totp_secret) {
+        totpSecret = data.totp_secret;
+        localStorage.setItem("etap_totp_secret", totpSecret);
+        updateTotpCode();
       }
       renderOfflineGateState();
       showToast(data.message, "success");
@@ -1338,6 +1374,79 @@ async function sendPinUpdate() {
     if (btn) {
       btn.disabled = false;
       btn.textContent = "💾 PIN Kodlarını Güncelle";
+    }
+  }
+}
+
+// -------------------------------------------------------------
+// 🔑 Tek Tıkla Tahta Güvenlik Anahtarı & TOTP Dağıtımı
+// -------------------------------------------------------------
+function generateRandomBoardKey() {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789-_";
+  const arr = new Uint8Array(24);
+  if (window.crypto && window.crypto.getRandomValues) {
+    window.crypto.getRandomValues(arr);
+  } else {
+    for (let i = 0; i < arr.length; i++) arr[i] = Math.floor(Math.random() * 256);
+  }
+  let out = "etap-";
+  for (let i = 0; i < arr.length; i++) {
+    out += chars[arr[i] % chars.length];
+  }
+  const input = document.getElementById("provisionBoardKey");
+  if (input) input.value = out;
+}
+
+async function provisionBoardKeyToAll() {
+  const adminToken = getAdminTokenValue();
+  if (!adminToken) {
+    logoutAdminPanel(true);
+    showToast("Lütfen önce İdare girişi yapınız!", "error");
+    return;
+  }
+
+  const input = document.getElementById("provisionBoardKey");
+  const btn = document.getElementById("btnProvisionKey");
+  const boardKey = (input?.value || "").trim();
+
+  if (!/^[\x21-\x7e]{8,64}$/.test(boardKey)) {
+    showToast("Tahta anahtarı 8-64 karakter arasında olmalı ve boşluk içermemelidir!", "error");
+    input?.focus();
+    return;
+  }
+
+  if (!confirm(
+    `🔑 Bağlı tüm akıllı tahtalara şu güvenlik anahtarı kaydedilecektir:\n\n${boardKey}\n\n` +
+    "Ardından bu anahtarı Render → Environment → BOARD_API_KEY alanına girdiğinizde yalnızca gerçek tahtalar bağlanabilecektir. Onaylıyor musunuz?"
+  )) {
+    return;
+  }
+
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "⏳ Dağıtılıyor...";
+  }
+
+  try {
+    const res = await fetch("/api/bulk/provision-key", {
+      method: "POST",
+      headers: getAdminHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ board_key: boardKey, sync_totp: true })
+    });
+    const data = await res.json();
+
+    if (res.ok && data.success) {
+      showToast(data.message || "Tahta anahtarı tüm bağlı tahtalara dağıtıldı!", "success");
+    } else {
+      if (res.status === 401) logoutAdminPanel(true);
+      showToast(data.detail || "Anahtar dağıtılamadı!", "error");
+    }
+  } catch (err) {
+    showToast("Sunucu hatası: " + err, "error");
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "📡 Bağlı Tüm Tahtalara Dağıt";
     }
   }
 }
@@ -1981,8 +2090,104 @@ function escapeHtml(str) {
 }
 
 // -------------------------------------------------------------
-// 🔢 Çevrimdışı TOTP (Zaman Tabanlı Geçici Şifre Algoritması)
+// 🔢 Çevrimdışı RFC 6238 HMAC-SHA256 TOTP (Gizli Tohumlu 6 Haneli PIN)
 // -------------------------------------------------------------
+const _SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+]);
+
+function _sha256Bytes(data) {
+  const len = data.length;
+  const bitLenHi = Math.floor((len * 8) / 0x100000000);
+  const bitLenLo = (len * 8) >>> 0;
+  const paddedLen = Math.ceil((len + 9) / 64) * 64;
+  const buf = new Uint8Array(paddedLen);
+  buf.set(data);
+  buf[len] = 0x80;
+  const view = new DataView(buf.buffer);
+  view.setUint32(paddedLen - 8, bitLenHi, false);
+  view.setUint32(paddedLen - 4, bitLenLo, false);
+
+  let h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a;
+  let h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19;
+  const w = new Uint32Array(64);
+
+  for (let off = 0; off < paddedLen; off += 64) {
+    for (let i = 0; i < 16; i++) {
+      w[i] = view.getUint32(off + i * 4, false);
+    }
+    for (let i = 16; i < 64; i++) {
+      const x0 = w[i - 15], x1 = w[i - 2];
+      const s0 = ((x0 >>> 7) | (x0 << 25)) ^ ((x0 >>> 18) | (x0 << 14)) ^ (x0 >>> 3);
+      const s1 = ((x1 >>> 17) | (x1 << 15)) ^ ((x1 >>> 19) | (x1 << 13)) ^ (x1 >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+    }
+    let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
+    for (let i = 0; i < 64; i++) {
+      const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+      const ch = (e & f) ^ (~e & g);
+      const temp1 = (h + S1 + ch + _SHA256_K[i] + w[i]) >>> 0;
+      const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const temp2 = (S0 + maj) >>> 0;
+      h = g; g = f; f = e; e = (d + temp1) >>> 0;
+      d = c; c = b; b = a; a = (temp1 + temp2) >>> 0;
+    }
+    h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0; h5 = (h5 + f) >>> 0; h6 = (h6 + g) >>> 0; h7 = (h7 + h) >>> 0;
+  }
+
+  const out = new Uint8Array(32);
+  const outView = new DataView(out.buffer);
+  [h0, h1, h2, h3, h4, h5, h6, h7].forEach((val, idx) => outView.setUint32(idx * 4, val, false));
+  return out;
+}
+
+function _hmacSha256Bytes(keyBytes, msgBytes) {
+  let k = keyBytes;
+  if (k.length > 64) {
+    k = _sha256Bytes(k);
+  }
+  const oPad = new Uint8Array(64 + 32);
+  const iPad = new Uint8Array(64 + msgBytes.length);
+  for (let i = 0; i < 64; i++) {
+    const kb = i < k.length ? k[i] : 0;
+    oPad[i] = kb ^ 0x5c;
+    iPad[i] = kb ^ 0x36;
+  }
+  iPad.set(msgBytes, 64);
+  const innerHash = _sha256Bytes(iPad);
+  oPad.set(innerHash, 64);
+  return _sha256Bytes(oPad);
+}
+
+function computeTotpCode(secret, nowSec, digits = 6, period = 30) {
+  if (!secret) return "------";
+  const counter = Math.floor(nowSec / period);
+  const msg = new Uint8Array(8);
+  const view = new DataView(msg.buffer);
+  view.setUint32(0, Math.floor(counter / 0x100000000), false);
+  view.setUint32(4, counter >>> 0, false);
+
+  const keyBytes = new TextEncoder().encode(secret);
+  const digest = _hmacSha256Bytes(keyBytes, msg);
+  const offset = digest[digest.length - 1] & 0x0f;
+  const codeInt = (
+    ((digest[offset] & 0x7f) << 24) |
+    ((digest[offset + 1] & 0xff) << 16) |
+    ((digest[offset + 2] & 0xff) << 8) |
+    (digest[offset + 3] & 0xff)
+  ) >>> 0;
+  return String(codeInt % Math.pow(10, digits)).padStart(digits, "0");
+}
+
 function startTotpGenerator() {
   updateTotpCode();
   setInterval(updateTotpCode, 1000);
@@ -1991,14 +2196,10 @@ function startTotpGenerator() {
 function updateTotpCode() {
   const now = Math.floor(Date.now() / 1000);
   const period = 30; // 30 saniyelik periyot
-  const step = Math.floor(now / period);
   const remainingSec = period - (now % period);
 
-  // Basit ve deterministik saat bazlı 4 haneli PIN üretici (İnternetsiz)
-  // Tahtadaki Python koduyla birebir aynı matematiksel formülü kullanır:
-  const secretSalt = 7919; // Ortak asal sayı
-  const rawHash = (step * secretSalt + 104729) % 10000;
-  const pinCode = rawHash.toString().padStart(4, "0");
+  const activeSecret = totpSecret || localStorage.getItem("etap_totp_secret") || "";
+  const pinCode = activeSecret ? computeTotpCode(activeSecret, now, 6, period) : "------";
 
   const codeEl = document.getElementById("totpCode");
   const barEl = document.getElementById("totpBar");
@@ -2006,7 +2207,7 @@ function updateTotpCode() {
 
   if (codeEl) codeEl.textContent = pinCode;
   if (barEl) barEl.style.width = `${(remainingSec / period) * 100}%`;
-  if (secEl) secEl.textContent = `${remainingSec} saniye sonra değişecek`;
+  if (secEl) secEl.textContent = activeSecret ? `${remainingSec} saniye sonra değişecek` : "Öğretmen doğrulaması bekleniyor";
 }
 
 // -------------------------------------------------------------

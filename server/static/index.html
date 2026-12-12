@@ -19,7 +19,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=0.9.0">
+  <link rel="stylesheet" href="style.css?v=0.10.0">
   <!-- Yerel HTML5 QR Code Okuyucu Kütüphanesi (Harici CDN bağımlılığı yok) -->
   <script src="/vendor/html5-qrcode.min.js"></script>
 </head>
@@ -157,8 +157,8 @@
           </p>
 
           <div class="totp-box">
-            <div class="totp-label">GÜNCEL GEÇİCİ PIN</div>
-            <div id="totpCode" class="totp-code">----</div>
+            <div class="totp-label">GÜNCEL GEÇİCİ PIN (6 HANE)</div>
+            <div id="totpCode" class="totp-code">------</div>
             <div class="totp-timer">
               <div id="totpBar" class="timer-bar"></div>
             </div>
@@ -313,7 +313,7 @@
           <div class="input-group">
             <label for="adminFileInput">Dosya Seçin (Maks. 25 MB):</label>
             <label for="adminFileInput" class="file-drop-zone">
-              <input type="file" id="adminFileInput" accept=".pdf,.ppt,.pptx,.doc,.docx,.xls,.xlsx,.mp3,.wav,.ogg,.m4a,.mp4,.webm,.mkv,.mov,.jpg,.jpeg,.png,.txt,.zip" onchange="onAdminFileSelected()">
+              <input type="file" id="adminFileInput" accept=".pdf,.ppt,.pptx,.doc,.docx,.xls,.xlsx,.mp3,.wav,.ogg,.m4a,.mp4,.webm,.mkv,.mov,.jpg,.jpeg,.png,.txt" onchange="onAdminFileSelected()">
               <div id="adminFileInfo" class="file-selected-info">📎 PDF, PPTX, DOCX, MP3 veya küçük video seçin (Maks. 25 MB)</div>
             </label>
           </div>
@@ -374,6 +374,24 @@
             💾 PIN Kodlarını Güncelle
           </button>
         </div>
+
+        <!-- KART 6: TAHTA GÜVENLİK ANAHTARI & TOTP DAĞITIMI -->
+        <div class="card admin-card" style="margin-top: 14px;">
+          <h3>🔑 Tahta Anahtarı &amp; TOTP Dağıtımı</h3>
+          <p class="hint">Tüm bağlı akıllı tahtalara tek tıkla gizli bağlantı anahtarı (<code>tahta_anahtar</code>) ve kriptografik TOTP tohumunu kaydeder. Ardından aynı anahtarı Render → <code>BOARD_API_KEY</code> alanına girebilirsiniz.</p>
+
+          <div class="input-group">
+            <label for="provisionBoardKey">🛡️ Gizli Tahta Anahtarı (8-64 karakter):</label>
+            <div style="display:flex; gap:8px;">
+              <input type="text" id="provisionBoardKey" placeholder="Örn: mercan-tahta-2026-gizli" maxlength="64" style="flex:1;">
+              <button type="button" class="btn btn-secondary" onclick="generateRandomBoardKey()" style="width:auto; padding:0 12px; white-space:nowrap;">🎲 Üret</button>
+            </div>
+          </div>
+
+          <button id="btnProvisionKey" type="button" class="btn btn-primary" onclick="provisionBoardKeyToAll()" style="background: linear-gradient(135deg, #0ea5e9, #0369a1);">
+            📡 Bağlı Tüm Tahtalara Dağıt
+          </button>
+        </div>
       </div>
       </div>
     </section>
@@ -381,7 +399,7 @@
     <!-- Geliştirici Alt Bilgi Rozeti -->
     <footer style="display:flex; align-items:center; justify-content:center; gap:8px; padding:12px 16px; margin-top:8px; color:#94a3b8; font-size:0.78rem; border-top:1px solid rgba(56,189,248,0.15);">
       <img src="/icons/mercan_robotik_icon.png" alt="Mercan Robotik" style="width:24px; height:24px; border-radius:6px;">
-      <span>Geliştirici: <strong style="color:#38bdf8;">MERCAN</strong> <strong style="color:#ff5e4d;">ROBOTİK</strong> • 🛡️ ET Güvenliği Aktif • v0.9.0</span>
+      <span>Geliştirici: <strong style="color:#38bdf8;">MERCAN</strong> <strong style="color:#ff5e4d;">ROBOTİK</strong> • 🛡️ ET Güvenliği Aktif • v0.10.0</span>
     </footer>
 
     <!-- Güç Kapatma Onay Modalı -->
@@ -448,6 +466,6 @@
     <div id="toast" class="toast hidden"></div>
   </div>
 
-  <script src="app.js?v=0.9.0"></script>
+  <script src="app.js?v=0.10.0"></script>
 </body>
 </html>

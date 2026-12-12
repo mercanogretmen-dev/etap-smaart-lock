@@ -2,8 +2,8 @@
 
 Bu belge, **ETAP Akıllı Kilit & Mobil Yönetim Sistemi** üzerinde bugüne kadar yapılan (`✅ Yapıldı`) ve önümüzdeki aşamalarda yapılacak (`⬜ Yapılacak`) tüm güvenlik iyileştirmelerini sade ve anlaşılır bir dille özetler.
 
-* **Güncel Sürüm:** `v0.9.0` (Temel katman + Faz 1 tamamlandı)
-* **Otomatik Test Durumu:** `15 / 15` güvenlik ve sistem testi geçiyor (`tests/test_system.py`)
+* **Güncel Sürüm:** `v0.10.0` (Temel katman + Faz 1 + Faz 2 tamamlandı)
+* **Otomatik Test Durumu:** `16 / 16` güvenlik ve sistem testi geçiyor (`tests/test_system.py`)
 
 ---
 
@@ -13,7 +13,7 @@ Bu belge, **ETAP Akıllı Kilit & Mobil Yönetim Sistemi** üzerinde bugüne kad
 | :--- | :---: | :---: | :--- |
 | **Temel Güvenlik Katmanı** | `v0.8.0` | ✅ Yapıldı | Oturum bileti, ilk hız sınırı, şifre özetleme ve acil PIN kapısı |
 | **Faz 1: Sunucu, Web & Altyapı** | `v0.9.0` | ✅ Yapıldı | Sahte IP engeli, PBKDF2 zırhı, gizli `/api/boards`, XSS/CSP ve WebSocket koruması |
-| **Faz 2: Kripto TOTP, QR & Güncelleme** | `v0.10.0` | ⬜ Yapılacak | Kırılamaz acil kod, okul içinden imzalı QR ve Render'dan mühürlü güncelleme |
+| **Faz 2: Kripto TOTP, QR & Güncelleme** | `v0.10.0` | ✅ Yapıldı | Kırılamaz acil kod, okul içinden imzalı QR, tek tıkla anahtar dağıtımı ve Render'dan mühürlü güncelleme |
 | **Faz 3: Pardus Tahta İçi Zırh** | `v0.11.0` | ⬜ Yapılacak | Tahta içi dosya izinleri, kendini dirilten kilit ve denetim günlüğü |
 | **Operasyonel & Yayın Adımları** | — | ⚙️ Bekliyor | Render şifre ayarları, GitHub'a yükleme ve depoyu Gizli (Private) yapma |
 
@@ -52,15 +52,19 @@ Bu belge, **ETAP Akıllı Kilit & Mobil Yönetim Sistemi** üzerinde bugüne kad
 
 ---
 
-## 🔜 3. Faz 2: Kriptografik TOTP, İmzalı QR & İmzalı Güncelleme (Yapılacak)
+## ✅ 3. Faz 2: Kriptografik TOTP, İmzalı QR & İmzalı Güncelleme (`v0.10.0` — Tamamlandı)
 
 | Durum | Güvenlik Önlemi | Ne İşe Yarar? (Anlaşılır Açıklama) | İlgili Dosya / Alan |
 | :---: | :--- | :--- | :--- |
-| ⬜ Yapılacak | **Gizli Anahtarlı Gerçek TOTP (Açık `7919` Formülünü Kaldırma)** | Şu an 30 saniyelik acil kod herkese açık bir formülle hesaplanıyor; kaynak kodu okuyan biri şifreyi üretebilir. Banka uygulaması standardı (RFC 6238) ve yalnızca okula özel gizli anahtar (`TOTP_SECRET`) ile kod üretimi sadece doğrulanmış öğretmen telefonuna verilecek. | `app.js`, `kilit_ekrani.py`, `server/main.py` |
-| ⬜ Yapılacak | **Zaman Damgalı & İmzalı QR Kod Doğrulaması** | Tahtadaki QR kod 45 saniyede bir kriptografik imza üretecek. İdare isterse "Sadece QR ile Aç" kuralını açarak PIN bilinse bile sınıfın içine girip kamerayla QR okutmadan evden tahta açılmasını engelleyebilecek. | `kilit_ekrani.py`, `server/main.py`, `app.js` |
-| ⬜ Yapılacak | **Güncellemelerin GitHub Yerine Render'dan Dağıtılması** | Tahtalar yeni sürümleri artık GitHub yerine doğrudan kendi Render sunucunuzdan indirecek. Böylece GitHub deponuzu dışarıya tamamen kapatıp **Private (Gizli)** yapabileceksiniz. | `server/main.py`, `kilit_ekrani.py` |
-| ⬜ Yapılacak | **Dijital Mühürlü Güncelleme (SHA-256 + Ed25519)** | Tahtalar otomatik güncelleme indirirken dosyanın parmak izini ve yalnızca sizdeki dijital mührü kontrol edecek; 1 harf bile değiştirilmiş sahte bir güncelleme dosyası asla çalıştırılmayacak. | `kilit_ekrani.py` (`UpdateWorkerThread`) |
-| ⬜ Yapılacak | **Dosya Gönderme & İndirme Zinciri Kilidi** | Tahta, yalnızca kendi okul sunucunuzdan gelen dosya indirme adreslerini kabul edecek; yabancı linklerden dosya indirmeyecek. Ayrıca sunucu yüklenen dosyanın gerçek içeriğini (magic bytes) kontrol edecek. | `kilit_ekrani.py`, `server/main.py` |
+| ✅ Yapıldı | **Gizli Anahtarlı Gerçek TOTP (Açık `7919` Formülünü Kaldırma)** | Açık matematik formülü tamamen silindi; banka uygulaması standardında (RFC 6238 HMAC-SHA256) ve yalnızca okula özel gizli tohum (`TOTP_SECRET`) ile üretilen 6 haneli geçici PIN yalnızca doğrulanmış öğretmen telefonuna verilir. | `app.js`, `kilit_ekrani.py`, `server/main.py` |
+| ✅ Yapıldı | **Zaman Damgalı & İmzalı QR Kod Doğrulaması** | Tahtadaki QR kod 45 saniyede bir kriptografik imza üretir ve sunucu bunu doğrular; istenirse Render'dan `REQUIRE_QR_FOR_UNLOCK=true` açılarak okul dışında QR okutmadan kilit açma kapatılabilir. | `kilit_ekrani.py`, `server/main.py`, `app.js` |
+| ✅ Yapıldı | **Tek Tıkla Tahta Anahtarı & TOTP Dağıtımı** | İdare panelindeki yeni kartla sınıfları tek tek gezmeden tüm bağlı tahtalara gizli `tahta_anahtar` ve `totp_secret` kalıcı olarak gönderilip kaydedilir; sonrasında Render'da `BOARD_API_KEY` güvenle açılabilir. | `server/main.py`, `index.html`, `app.js`, `kilit_ekrani.py` |
+| ✅ Yapıldı | **Güncellemelerin GitHub Yerine Render'dan Dağıtılması** | Tahtalar yeni sürümleri artık GitHub yerine doğrudan kendi Render sunucunuzdan (`/api/client/version` & `/api/client/download`) çeker; böylece GitHub deposu güvenle **Private** yapılabilir. | `server/main.py`, `server/releases/`, `kilit_ekrani.py` |
+| ✅ Yapıldı | **Dijital Mühürlü Güncelleme (SHA-256 + HMAC & `tempfile`)** | Tahtalar indirdiği güncelleme kodunun SHA-256 bütünlüğünü ve HMAC dijital imzasını doğrular; sabit `/tmp` yolu yerine güvenli `tempfile` kullanır. | `kilit_ekrani.py` (`UpdateWorkerThread`) |
+| ✅ Yapıldı | **Dosya İçeriği Doğrulaması (Magic Bytes)** | Yalnızca dosya uzantısına bakmak yerine yüklenen dosyanın ilk baytlarından gerçek türü (PDF, PNG, JPEG, Office, medya vb.) doğrulanır; sahte uzantılı dosyalar reddedilir. | `server/main.py` (`validate_file_magic_bytes`) |
+| ✅ Yapıldı | **Dosya İndirme Adresinde Tahta Anahtarı Kontrolü** | `BOARD_API_KEY` aktif olduğunda `/api/files/download/{file_id}` uç noktası da tahtalardan `X-Board-Key` doğrulaması ister. | `server/main.py`, `client-tahta/kilit_ekrani.py` |
+| ✅ Yapıldı | **Tahtada Sunucu Adresi Kilidi (`is_trusted_download_url`)** | Tahta yalnızca kendi kayıtlı Render sunucusundan gelen `/api/files/download/` yollarını kabul eder; harici web adreslerinden dosya indirmez. | `client-tahta/kilit_ekrani.py` |
+| ✅ Yapıldı | **`.zip` Arşiv Kısıtlaması** | İçinde çalıştırılabilir/tehlikeli içerik taşınmasını önlemek için `.zip` uzantısı dosya gönderme listesinden çıkarıldı. | `server/main.py`, `server/static/index.html` |
 
 ---
 
@@ -80,7 +84,7 @@ Bu belge, **ETAP Akıllı Kilit & Mobil Yönetim Sistemi** üzerinde bugüne kad
 
 | Durum | Yapılacak İşlem | Ne İşe Yarar? (Anlaşılır Açıklama) | Nereden Yapılır? |
 | :---: | :--- | :--- | :--- |
-| ⬜ Yapılacak | **Render Environment Değişkenlerini Doğrulama** | `ADMIN_PIN` (güçlü parola), `TEACHER_PIN`, `SCHOOL_NAME` ve uzun rastgele bir `SECRET_SALT` değeri girilerek sunucu yeniden başlasa bile şifre ve okul adının kalıcı olması sağlanır. | Render Dashboard → Environment |
+| ✅ Yapıldı | **Render Environment Değişkenlerini Doğrulama** | `ADMIN_PIN` (güçlü parola), `TEACHER_PIN`, `SCHOOL_NAME` ve uzun rastgele bir `SECRET_SALT` değeri girilerek sunucu yeniden başlasa bile şifre ve okul adının kalıcı olması sağlandı (`BOARD_API_KEY` şimdilik boş). | Render Dashboard → Environment |
 | ✅ Yapıldı | **`v0.9.0` Güncellemesini GitHub / Render'a Gönderme** | Tamamlanan Faz 1 güvenlik sertleştirmelerini canlı sunucuya ve mobil telefon paneline yayınlar. | Git Push (`main` + tag `v0.9.0`) |
 | ⬜ Yapılacak | **Render `ALLOWED_ORIGINS` Kısıtlaması (İsteğe Bağlı)** | Sunucunun yalnızca sizin resmi web adresinizden (`https://etap-smaart-lock.onrender.com`) gelen web arayüzü isteklerini kabul etmesini sağlar. | Render Dashboard → Environment |
 | ⬜ Yapılacak | **Tahtalar Güncellenince `BOARD_API_KEY` Açma** | Okuldaki tüm tahtalar yeni sürüme geçtikten sonra tahtalara ve Render'a aynı gizli kapı parolası tanımlanır; yabancı cihazlar sahte tahta gibi bağlanamaz. | Render Environment + Tahta `config.ini` |

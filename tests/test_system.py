@@ -64,7 +64,9 @@ class TestEtapSmartLockSystem(unittest.TestCase):
         self.assertIn("btnUpdatePins", res_index.text)
         self.assertIn("offlinePinGate", res_index.text)
         self.assertIn("offlineTotpContent", res_index.text)
-        self.assertIn("v0.9.0", res_index.text)
+        self.assertIn("provisionBoardKey", res_index.text)
+        self.assertIn("btnProvisionKey", res_index.text)
+        self.assertIn("v0.10.0", res_index.text)
         self.assertEqual(res_index.headers.get("X-Content-Type-Options"), "nosniff")
         self.assertEqual(res_index.headers.get("X-Frame-Options"), "DENY")
         self.assertIn("default-src 'self'", res_index.headers.get("Content-Security-Policy", ""))
@@ -90,6 +92,9 @@ class TestEtapSmartLockSystem(unittest.TestCase):
         self.assertIn("sendPinUpdate", res_js.text)
         self.assertIn("verifyOfflineTabAccess", res_js.text)
         self.assertIn("adminSessionToken", res_js.text)
+        self.assertIn("provisionBoardKeyToAll", res_js.text)
+        self.assertIn("computeTotpCode", res_js.text)
+        self.assertNotIn("7919", res_js.text)
 
         # PWA Manifest & Service Worker & İkon testleri
         res_manifest = self.client.get("/manifest.json")
@@ -280,10 +285,21 @@ class TestEtapSmartLockSystem(unittest.TestCase):
         self.assertNotIn(board_id, manager.board_names)
 
     # -------------------------------------------------------------------------
-    # 4. Çevrimdışı TOTP PIN Algoritması Matematiksel Senkronizasyon Testi
+    # 4. Çevrimdışı RFC 6238 HMAC-SHA256 TOTP Senkronizasyon Testi
     # -------------------------------------------------------------------------
     def test_04_totp_offline_algorithm_sync(self):
-        """Telefondaki JS algoritması ile tahtadaki Python kodunun birebir aynı PIN'i ürettiğini doğrular."""
+        """Sunucu ile tahta Python istemcisinin gizli tohumlu RFC 6238 HMAC-SHA256 TOTP kodunu birebir ürettiğini doğrular."""
+        import importlib.util
+        from server.main import generate_totp_code as srv_totp, verify_totp_code as srv_verify
+
+        spec = importlib.util.spec_from_file_location(
+            "kilit_ekrani_totp",
+            os.path.join(PROJECT_ROOT, "client-tahta", "kilit_ekrani.py")
+        )
+        mod_kilit = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod_kilit)
+
+        secret = "etap-test-totp-secret-2026"
         test_timestamps = [
             1730910000,
             1730910015,
@@ -294,36 +310,22 @@ class TestEtapSmartLockSystem(unittest.TestCase):
             2000000000
         ]
 
-        secret_salt = 7919
-
         for ts in test_timestamps:
-            # Python tahta tarafı hesabı
-            step_py = ts // 30
-            py_code = str((step_py * secret_salt + 104729) % 10000).zfill(4)
+            s_code = srv_totp(secret, timestamp=ts)
+            c_code = mod_kilit.generate_totp_code(secret, timestamp=ts)
+            self.assertEqual(len(c_code), 6, f"TOTP 6 haneli olmalı: {c_code}")
+            self.assertTrue(c_code.isdigit())
+            self.assertEqual(s_code, c_code, f"Sunucu ve tahta TOTP eşleşmedi! ts: {ts}")
+            self.assertTrue(mod_kilit.verify_totp_code(s_code, secret, timestamp=ts))
+            self.assertTrue(srv_verify(c_code, secret, timestamp=ts))
 
-            # JavaScript telefon tarafı hesabı (Math.floor(ts / 30))
-            step_js = ts // 30
-            raw_hash_js = (step_js * secret_salt + 104729) % 10000
-            js_code = str(raw_hash_js).zfill(4)
-
-            self.assertEqual(len(py_code), 4, f"PIN 4 haneli olmalı: {py_code}")
-            self.assertEqual(py_code, js_code, f"Python ve JS TOTP eşleşmedi! ts: {ts}")
-
-        # Zamanın aynı 30 saniyelik diliminde (örneğin ts=10 ve ts=25) aynı kodu üretmeli
+        # Aynı 30 sn penceresinde aynı kod üretilmeli
         base_t = 1730910000
-        step_base = base_t // 30
-        code_start = str((step_base * secret_salt + 104729) % 10000).zfill(4)
-
-        next_t = base_t + 25  # 25 saniye sonra aynı periyot içinde
-        step_next = next_t // 30
-        code_next = str((step_next * secret_salt + 104729) % 10000).zfill(4)
-        self.assertEqual(code_start, code_next)
-
-        # 31 saniye sonra periyot değişmeli ve yeni kod üretilmeli
-        after_t = base_t + 31
-        step_after = after_t // 30
-        code_after = str((step_after * secret_salt + 104729) % 10000).zfill(4)
-        self.assertNotEqual(code_start, code_after)
+        self.assertEqual(srv_totp(secret, timestamp=base_t), srv_totp(secret, timestamp=base_t + 25))
+        # ±30 sn saat sapması toleransı çalışmalı
+        self.assertTrue(mod_kilit.verify_totp_code(srv_totp(secret, timestamp=base_t), secret, timestamp=base_t + 30, window=1))
+        # Farklı tohumla aynı zaman diliminde farklı kod üretilmeli
+        self.assertNotEqual(srv_totp(secret, timestamp=base_t), srv_totp("farkli-tohum", timestamp=base_t))
 
     def test_05_single_instance_lock(self):
         """QLockFile mekanizmasının çift oturum açılışını engellediğini doğrular."""
@@ -714,18 +716,18 @@ class TestEtapSmartLockSystem(unittest.TestCase):
                 finally:
                     manager.send_to_board = orig_send
 
-        # 3. version.json ve istemci APP_VERSION uyumu (v0.9.0)
+        # 3. version.json ve istemci APP_VERSION uyumu (v0.10.0)
         with open(os.path.join(PROJECT_ROOT, "version.json"), "r", encoding="utf-8") as vf:
             ver_json = _json.load(vf)
-        self.assertEqual(ver_json.get("version"), "v0.9.0")
+        self.assertEqual(ver_json.get("version"), "v0.10.0")
 
         spec = importlib.util.spec_from_file_location(
-            "kilit_ekrani_v09",
+            "kilit_ekrani_v010",
             os.path.join(PROJECT_ROOT, "client-tahta", "kilit_ekrani.py")
         )
         mod_kilit = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod_kilit)
-        self.assertEqual(mod_kilit.APP_VERSION, "v0.9.0")
+        self.assertEqual(mod_kilit.APP_VERSION, "v0.10.0")
         self.assertEqual(ver_json.get("version"), mod_kilit.APP_VERSION)
 
     # -------------------------------------------------------------------------
@@ -805,12 +807,12 @@ class TestEtapSmartLockSystem(unittest.TestCase):
 
         # 5. İstemci yardımcıları doğrulaması
         spec = importlib.util.spec_from_file_location(
-            "kilit_ekrani_v09_file",
+            "kilit_ekrani_v010_file",
             os.path.join(PROJECT_ROOT, "client-tahta", "kilit_ekrani.py")
         )
         mod_kilit = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod_kilit)
-        self.assertEqual(mod_kilit.APP_VERSION, "v0.9.0")
+        self.assertEqual(mod_kilit.APP_VERSION, "v0.10.0")
         self.assertEqual(
             mod_kilit.derive_http_base_url("wss://etap-smaart-lock.onrender.com/ws/board/"),
             "https://etap-smaart-lock.onrender.com"
@@ -1328,6 +1330,196 @@ class TestEtapSmartLockSystem(unittest.TestCase):
             manager.teacher_pin_hash = orig_tp_hash
             manager.admin_pin_hash = orig_ap_hash
             manager.save_settings()
+            rate_limiter.reset()
+
+    # -------------------------------------------------------------------------
+    # 16. Faz 2 Güvenlik Sertleştirme Testi (v0.10.0)
+    # -------------------------------------------------------------------------
+    def test_16_phase2_security_hardening_v0100(self):
+        """RFC 6238 TOTP, imzalı QR doğrulama & REQUIRE_QR_FOR_UNLOCK, provision-key, Render imzalı güncelleme ve dosya magic-bytes/URL kilidini doğrular."""
+        import hashlib
+        import hmac as _hmac
+        import importlib.util
+        from server.main import get_totp_secret, sign_qr_timestamp
+
+        orig_board_key = config.BOARD_API_KEY
+        orig_require_qr = config.REQUIRE_QR_FOR_UNLOCK
+        orig_totp_secret = config.TOTP_SECRET
+
+        spec = importlib.util.spec_from_file_location(
+            "kilit_ekrani_v010_p2",
+            os.path.join(PROJECT_ROOT, "client-tahta", "kilit_ekrani.py")
+        )
+        mod_kilit = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod_kilit)
+
+        uploaded_ids = []
+        try:
+            # 1. /api/teacher/verify doğrulanmış öğretmene totp_secret vermeli
+            t_res = self.client.post("/api/teacher/verify", json={"pin": config.TEACHER_PIN})
+            self.assertEqual(t_res.status_code, 200)
+            totp_sec = t_res.json().get("totp_secret")
+            self.assertTrue(totp_sec and totp_sec == get_totp_secret())
+
+            a_tok = self.client.post("/api/admin/verify", json={"admin_pin": config.ADMIN_PIN}).json()["token"]
+
+            # 2. Tek Tıkla Tahta Anahtarı & TOTP Dağıtımı (POST /api/bulk/provision-key)
+            self.assertEqual(
+                self.client.post("/api/bulk/provision-key", json={"board_key": "kisa"}).status_code,
+                401
+            )
+            self.assertEqual(
+                self.client.post(
+                    "/api/bulk/provision-key",
+                    headers={"X-Admin-Token": a_tok},
+                    json={"board_key": "kisa"}
+                ).status_code,
+                400
+            )
+
+            with self.client.websocket_connect("/ws/board/etap-p2-1?name=9-F&version=v0.10.0") as ws1:
+                w1 = ws1.receive_json()
+                self.assertEqual(w1.get("action"), "welcome")
+                # BOARD_API_KEY kapalıyken welcome üzerinden totp_secret sızmamalı
+                self.assertEqual(w1.get("totp_secret"), "")
+
+                res_prov = self.client.post(
+                    "/api/bulk/provision-key",
+                    headers={"X-Admin-Token": a_tok},
+                    json={"board_key": "mercan-gizli-anahtar-2026", "sync_totp": True}
+                )
+                self.assertEqual(res_prov.status_code, 200)
+                self.assertEqual(res_prov.json()["count"], 1)
+                prov_cmd = ws1.receive_json()
+                self.assertEqual(prov_cmd.get("action"), "provision_security")
+                self.assertEqual(prov_cmd.get("board_key"), "mercan-gizli-anahtar-2026")
+                self.assertEqual(prov_cmd.get("totp_secret"), totp_sec)
+
+                # 3. İmzalı QR Doğrulaması & REQUIRE_QR_FOR_UNLOCK Politikası
+                now_ts = int(time.time())
+                valid_sig = sign_qr_timestamp("etap-p2-1", now_ts, totp_sec)
+                res_qr_ok = self.client.post("/api/unlock", json={
+                    "board_id": "etap-p2-1",
+                    "pin": config.TEACHER_PIN,
+                    "qr_token": f"{now_ts}.{valid_sig}"
+                })
+                self.assertEqual(res_qr_ok.status_code, 200)
+                self.assertEqual(ws1.receive_json().get("action"), "unlock")
+
+                # Sahte imza veya süresi dolmuş QR -> 403
+                res_qr_bad = self.client.post("/api/unlock", json={
+                    "board_id": "etap-p2-1",
+                    "pin": config.TEACHER_PIN,
+                    "qr_token": f"{now_ts}.0000deadbeef"
+                })
+                self.assertEqual(res_qr_bad.status_code, 403)
+
+                old_ts = now_ts - 120
+                old_sig = sign_qr_timestamp("etap-p2-1", old_ts, totp_sec)
+                res_qr_exp = self.client.post("/api/unlock", json={
+                    "board_id": "etap-p2-1",
+                    "pin": config.TEACHER_PIN,
+                    "qr_token": f"{old_ts}.{old_sig}"
+                })
+                self.assertEqual(res_qr_exp.status_code, 403)
+
+                # REQUIRE_QR_FOR_UNLOCK=True iken QR olmadan kilit açma 403 dönmeli
+                config.REQUIRE_QR_FOR_UNLOCK = True
+                res_no_qr = self.client.post("/api/unlock", json={
+                    "board_id": "etap-p2-1",
+                    "pin": config.TEACHER_PIN
+                })
+                self.assertEqual(res_no_qr.status_code, 403)
+                config.REQUIRE_QR_FOR_UNLOCK = False
+
+                # 4. Dosya Güvenliği: .zip reddi, Magic-Bytes kontrolü, BOARD_API_KEY ile indirme
+                res_zip = self.client.post(
+                    "/api/files/send",
+                    headers={"X-Admin-Token": a_tok},
+                    data={"target": "etap-p2-1", "open_after": "false"},
+                    files={"file": ("arsiv.zip", b"PK\x03\x04...", "application/zip")},
+                )
+                self.assertEqual(res_zip.status_code, 400)
+
+                res_fake_pdf = self.client.post(
+                    "/api/files/send",
+                    headers={"X-Admin-Token": a_tok},
+                    data={"target": "etap-p2-1", "open_after": "false"},
+                    files={"file": ("sahte.pdf", b"NOT_A_REAL_PDF_CONTENT", "application/pdf")},
+                )
+                self.assertEqual(res_fake_pdf.status_code, 400)
+                self.assertIn("uyuşmuyor", res_fake_pdf.json()["detail"])
+
+                # Geçerli PDF yükle -> BOARD_API_KEY aktifken anahtarsız indirme 401, anahtarlı 200
+                pdf_bytes = b"%PDF-1.4\n1 0 obj << >> endobj\n"
+                res_pdf = self.client.post(
+                    "/api/files/send",
+                    headers={"X-Admin-Token": a_tok},
+                    data={"target": "etap-p2-1", "open_after": "false"},
+                    files={"file": ("duyuru.pdf", pdf_bytes, "application/pdf")},
+                )
+                self.assertEqual(res_pdf.status_code, 200)
+                f_id = res_pdf.json()["file_id"]
+                uploaded_ids.append(f_id)
+                ws1.receive_json()  # receive_file
+
+                config.BOARD_API_KEY = "mercan-gizli-anahtar-2026"
+                self.assertEqual(self.client.get(f"/api/files/download/{f_id}").status_code, 401)
+                self.assertEqual(
+                    self.client.get(
+                        f"/api/files/download/{f_id}",
+                        headers={"X-Board-Key": "mercan-gizli-anahtar-2026"}
+                    ).status_code,
+                    200
+                )
+
+                # 5. Render İstemci Güncelleme Uç Noktaları (/api/client/version & /api/client/download)
+                self.assertEqual(self.client.get("/api/client/version").status_code, 401)
+                res_cver = self.client.get(
+                    "/api/client/version",
+                    headers={"X-Board-Key": "mercan-gizli-anahtar-2026"}
+                )
+                self.assertEqual(res_cver.status_code, 200)
+                ver_info = res_cver.json()
+                self.assertEqual(ver_info["version"], "v0.10.0")
+
+                res_cdl = self.client.get(
+                    ver_info["download_path"],
+                    headers={"X-Board-Key": "mercan-gizli-anahtar-2026"}
+                )
+                self.assertEqual(res_cdl.status_code, 200)
+                actual_sha = hashlib.sha256(res_cdl.content).hexdigest()
+                self.assertEqual(actual_sha, ver_info["sha256"])
+                expected_hmac = _hmac.new(
+                    b"mercan-gizli-anahtar-2026",
+                    f"{ver_info['version']}:{actual_sha}".encode("utf-8"),
+                    hashlib.sha256
+                ).hexdigest()
+                self.assertEqual(expected_hmac, ver_info["hmac_sig"])
+
+            # 6. İstemci URL kilidi harici domainleri reddetmeli, kendi sunucusunu kabul etmeli
+            ws_srv = "wss://etap-smaart-lock.onrender.com/ws/board/"
+            self.assertEqual(
+                mod_kilit.is_trusted_download_url("/api/files/download/abc123", ws_srv),
+                "https://etap-smaart-lock.onrender.com/api/files/download/abc123"
+            )
+            self.assertEqual(
+                mod_kilit.is_trusted_download_url("https://etap-smaart-lock.onrender.com/api/files/download/abc123", ws_srv),
+                "https://etap-smaart-lock.onrender.com/api/files/download/abc123"
+            )
+            self.assertEqual(mod_kilit.is_trusted_download_url("https://evil.example/api/files/download/abc", ws_srv), "")
+            self.assertEqual(mod_kilit.is_trusted_download_url("https://evil.example/zararli.exe", ws_srv), "")
+        finally:
+            config.BOARD_API_KEY = orig_board_key
+            config.REQUIRE_QR_FOR_UNLOCK = orig_require_qr
+            config.TOTP_SECRET = orig_totp_secret
+            for fid in uploaded_ids:
+                info = manager.uploaded_files.pop(fid, None)
+                if info and info.get("path") and os.path.isfile(info["path"]):
+                    try:
+                        os.remove(info["path"])
+                    except Exception:
+                        pass
             rate_limiter.reset()
 
 

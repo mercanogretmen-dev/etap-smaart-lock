@@ -30,3 +30,7 @@ TRUSTED_PROXY_COUNT = max(0, int(os.getenv("TRUSTED_PROXY_COUNT", "1")))
 # WebSocket Eşzamanlı Bağlantı Sınırları (DoS Koruması)
 MAX_WS_CONNECTIONS = int(os.getenv("MAX_WS_CONNECTIONS", "200"))
 MAX_WS_PER_IP = int(os.getenv("MAX_WS_PER_IP", "50"))
+
+# Faz 2: RFC 6238 Kriptografik TOTP Gizli Tohumu & QR Zorunluluğu Politikası
+TOTP_SECRET = os.getenv("TOTP_SECRET", "").strip()
+REQUIRE_QR_FOR_UNLOCK = os.getenv("REQUIRE_QR_FOR_UNLOCK", "false").strip().lower() == "true"

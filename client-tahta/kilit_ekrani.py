@@ -44,7 +44,7 @@ from PyQt6.QtWidgets import (
 APP_NAME = "Tahta Kilit"
 APP_SUBTITLE = "Etkileşimli Tahta Kilit Uygulaması"
 DEVELOPER_NAME = "MERCAN ROBOTİK"
-APP_VERSION = "v0.9.0"
+APP_VERSION = "v0.10.0"
 DEFAULT_SCHOOL_NAME = "T.C. MİLLÎ EĞİTİM BAKANLIĞI — ETKİLEŞİMLİ TAHTA SİSTEMİ"
 DEFAULT_TEACHER_PIN = "1234"
 
@@ -171,7 +171,8 @@ def load_config():
         "yonetici_sifre": hash_local_secret("admin123"),
         "cihaz_id": "",
         "hardware_elements": "",
-        "tahta_anahtar": ""
+        "tahta_anahtar": "",
+        "totp_secret": ""
     }
     for k, v in defaults.items():
         if k not in config["GENEL"] or not str(config["GENEL"][k]).strip():
@@ -598,6 +599,56 @@ def derive_http_base_url(ws_url: str) -> str:
     return f"{http_scheme}://{parsed.netloc}"
 
 
+def is_trusted_download_url(download_path: str, server_ws_url: str) -> str:
+    """Yalnızca yapılandırılmış kendi okul sunucusuna ait /api/files/download/ yollarını kabul eder."""
+    clean_path = (download_path or "").strip()
+    base_url = derive_http_base_url(server_ws_url)
+    if not clean_path or not base_url:
+        return ""
+    if clean_path.startswith("/api/files/download/"):
+        return f"{base_url}{clean_path}"
+    parsed_dl = urlparse(clean_path)
+    parsed_base = urlparse(base_url)
+    if (
+        parsed_dl.scheme.lower() == parsed_base.scheme.lower()
+        and parsed_dl.netloc.lower() == parsed_base.netloc.lower()
+        and parsed_dl.path.startswith("/api/files/download/")
+    ):
+        return clean_path
+    return ""
+
+
+def generate_totp_code(secret: str, timestamp: float = None, digits: int = 6, period: int = 30) -> str:
+    """RFC 6238 HMAC-SHA256 standardıyla zaman tabanlı tek kullanımlık PIN üretir."""
+    if not secret:
+        return ""
+    ts = time.time() if timestamp is None else float(timestamp)
+    counter = int(ts) // period
+    msg = counter.to_bytes(8, "big")
+    digest = hmac.new(secret.encode("utf-8"), msg, hashlib.sha256).digest()
+    offset = digest[-1] & 0x0F
+    code_int = int.from_bytes(digest[offset:offset + 4], "big") & 0x7FFFFFFF
+    return str(code_int % (10 ** digits)).zfill(digits)
+
+
+def verify_totp_code(entered: str, secret: str, timestamp: float = None, window: int = 1, digits: int = 6, period: int = 30) -> bool:
+    """Girilen TOTP kodunu ±window periyot toleransıyla sabit zamanlı doğrular."""
+    clean = (entered or "").strip()
+    if not clean or not secret or not clean.isdigit():
+        return False
+    base_ts = time.time() if timestamp is None else float(timestamp)
+    for delta in range(-window, window + 1):
+        candidate = generate_totp_code(secret, timestamp=base_ts + (delta * period), digits=digits, period=period)
+        if candidate and hmac.compare_digest(clean, candidate):
+            return True
+    return False
+
+
+def sign_qr_timestamp(board_id: str, ts: int, secret: str) -> str:
+    """Tahta QR kodu için zaman damgalı HMAC-SHA256 imza üretir."""
+    return hmac.new(secret.encode("utf-8"), f"qr:{board_id}:{ts}".encode("utf-8"), hashlib.sha256).hexdigest()[:16]
+
+
 def get_user_desktop_dir() -> str:
     """Pardus Linux (~/Masaüstü / xdg-user-dir) veya Windows Masaüstü klasörünü bulur."""
     home = os.path.expanduser("~")
@@ -669,12 +720,13 @@ class FileDownloadThread(QThread):
 
     MAX_DOWNLOAD_BYTES = 30 * 1024 * 1024  # 30 MB emniyet sınırı
 
-    def __init__(self, download_url: str, dest_dir: str, filename: str, open_after: bool = False, parent=None):
+    def __init__(self, download_url: str, dest_dir: str, filename: str, open_after: bool = False, board_key: str = "", parent=None):
         super().__init__(parent)
         self.download_url = download_url
         self.dest_dir = dest_dir
         self.filename = filename
         self.open_after = bool(open_after)
+        self.board_key = (board_key or "").strip()
 
     def run(self):
         import urllib.request
@@ -685,9 +737,13 @@ class FileDownloadThread(QThread):
             dest_path = resolve_unique_desktop_path(self.dest_dir, self.filename)
             part_path = dest_path + ".part"
 
+            headers = {"User-Agent": f"TahtaKilitFileClient/{APP_VERSION}"}
+            if self.board_key:
+                headers["X-Board-Key"] = self.board_key
+
             req = urllib.request.Request(
                 self.download_url,
-                headers={"User-Agent": f"TahtaKilitFileClient/{APP_VERSION}"}
+                headers=headers
             )
             with urllib.request.urlopen(req, timeout=30) as resp:
                 total_header = resp.headers.get("Content-Length")
@@ -1367,32 +1423,65 @@ class UpdateWorkerThread(QThread):
     update_started = pyqtSignal(str)
     already_up_to_date = pyqtSignal(str)
 
-    def __init__(self, only_if_newer: bool = False):
+    def __init__(self, only_if_newer: bool = False, server_ws_url: str = "", board_key: str = "", totp_secret: str = ""):
         super().__init__()
         self.only_if_newer = only_if_newer
+        self.server_ws_url = (server_ws_url or "").strip()
+        self.board_key = (board_key or "").strip()
+        self.totp_secret = (totp_secret or "").strip()
 
     def run(self):
         import urllib.request
         import json
         import py_compile
         import subprocess
+        import tempfile
 
         try:
-            # 1. Aşama: GitHub Sürüm Kontrolü (%20)
+            # 1. Aşama: Sürüm Kontrolü (%20) — Önce Render sunucusu, yoksa GitHub yedek
             if not self.only_if_newer:
-                self.progress_changed.emit(20, "🌐 GitHub sunucusuna bağlanılıyor...")
-            cache_bust = f"?t={int(time.time())}"
-            version_url = f"https://raw.githubusercontent.com/mercanogretmen-dev/etap-smaart-lock/main/version.json{cache_bust}"
-            req_ver = urllib.request.Request(version_url, headers={"User-Agent": "TahtaKilitUpdater/0.4", "Cache-Control": "no-cache"})
+                self.progress_changed.emit(20, "🌐 Güncelleme sunucusuna bağlanılıyor...")
+
+            base_http = derive_http_base_url(self.server_ws_url)
             remote_version = APP_VERSION
             version_fetched = False
-            try:
-                with urllib.request.urlopen(req_ver, timeout=10) as resp:
-                    v_data = json.loads(resp.read().decode("utf-8"))
-                    remote_version = v_data.get("version", APP_VERSION)
-                    version_fetched = True
-            except Exception:
-                pass
+            expected_sha256 = ""
+            expected_hmac = ""
+            use_primary_server = False
+            code_url = ""
+
+            if base_http:
+                try:
+                    ver_headers = {"User-Agent": f"TahtaKilitUpdater/{APP_VERSION}", "Cache-Control": "no-cache"}
+                    if self.board_key:
+                        ver_headers["X-Board-Key"] = self.board_key
+                    req_srv = urllib.request.Request(f"{base_http}/api/client/version", headers=ver_headers)
+                    with urllib.request.urlopen(req_srv, timeout=10) as resp:
+                        v_data = json.loads(resp.read().decode("utf-8"))
+                        if v_data.get("version") and v_data.get("sha256"):
+                            remote_version = str(v_data["version"]).strip()
+                            expected_sha256 = str(v_data["sha256"]).strip().lower()
+                            expected_hmac = str(v_data.get("hmac_sig") or "").strip().lower()
+                            dl_path = str(v_data.get("download_path") or "/api/client/download").strip()
+                            if dl_path.startswith("/api/client/"):
+                                code_url = f"{base_http}{dl_path}"
+                                version_fetched = True
+                                use_primary_server = True
+                except Exception:
+                    pass
+
+            cache_bust = f"?t={int(time.time())}"
+            if not use_primary_server:
+                version_url = f"https://raw.githubusercontent.com/mercanogretmen-dev/etap-smaart-lock/main/version.json{cache_bust}"
+                req_ver = urllib.request.Request(version_url, headers={"User-Agent": f"TahtaKilitUpdater/{APP_VERSION}", "Cache-Control": "no-cache"})
+                try:
+                    with urllib.request.urlopen(req_ver, timeout=10) as resp:
+                        v_data = json.loads(resp.read().decode("utf-8"))
+                        remote_version = v_data.get("version", APP_VERSION)
+                        version_fetched = True
+                except Exception:
+                    pass
+                code_url = f"https://raw.githubusercontent.com/mercanogretmen-dev/etap-smaart-lock/main/client-tahta/kilit_ekrani.py{cache_bust}"
 
             if self.only_if_newer:
                 if not version_fetched or not is_newer_version(remote_version, APP_VERSION):
@@ -1403,13 +1492,34 @@ class UpdateWorkerThread(QThread):
 
             # 2. Aşama: Yeni Kodları İndirme (%50)
             self.progress_changed.emit(50, f"📥 Yeni sürüm kodları indiriliyor ({remote_version})...")
-            code_url = f"https://raw.githubusercontent.com/mercanogretmen-dev/etap-smaart-lock/main/client-tahta/kilit_ekrani.py{cache_bust}"
-            req_code = urllib.request.Request(code_url, headers={"User-Agent": "TahtaKilitUpdater/0.4", "Cache-Control": "no-cache"})
+            code_headers = {"User-Agent": f"TahtaKilitUpdater/{APP_VERSION}", "Cache-Control": "no-cache"}
+            if use_primary_server and self.board_key:
+                code_headers["X-Board-Key"] = self.board_key
+            req_code = urllib.request.Request(code_url, headers=code_headers)
             with urllib.request.urlopen(req_code, timeout=15) as resp:
                 new_code = resp.read()
 
             if len(new_code) < 30000 or b"class LockScreenWindow" not in new_code:
                 raise ValueError("İndirilen güncelleme paketi eksik veya bozuk!")
+
+            # 2.1 Bütünlük (SHA-256) ve Dijital İmza (HMAC) Doğrulaması
+            actual_sha256 = hashlib.sha256(new_code).hexdigest().lower()
+            if expected_sha256 and not hmac.compare_digest(actual_sha256, expected_sha256):
+                raise ValueError("Güncelleme SHA-256 bütünlük doğrulaması başarısız!")
+
+            if expected_hmac:
+                candidate_keys = [k for k in (self.board_key, self.totp_secret) if k]
+                if candidate_keys:
+                    msg_bytes = f"{remote_version}:{actual_sha256}".encode("utf-8")
+                    sig_valid = any(
+                        hmac.compare_digest(
+                            hmac.new(k.encode("utf-8"), msg_bytes, hashlib.sha256).hexdigest().lower(),
+                            expected_hmac,
+                        )
+                        for k in candidate_keys
+                    )
+                    if not sig_valid:
+                        raise ValueError("Güncelleme dijital imza doğrulaması başarısız!")
 
             # 3. Aşama: Kod Doğrulama (%75)
             self.progress_changed.emit(75, "🔍 Kod güvenliği ve sözdizimi doğrulanıyor...")
@@ -1432,12 +1542,20 @@ class UpdateWorkerThread(QThread):
                 written = True
             except PermissionError:
                 if sys.platform != "win32":
-                    tmp_f = "/tmp/kilit_ekrani_update.py"
-                    with open(tmp_f, "wb") as f:
-                        f.write(new_code)
-                    res = subprocess.run(["pkexec", "cp", tmp_f, target_file], capture_output=True, timeout=20)
-                    if res.returncode == 0:
-                        written = True
+                    tmp_f = ""
+                    try:
+                        with tempfile.NamedTemporaryFile(prefix="etap_upd_", suffix=".py", delete=False) as tf:
+                            tf.write(new_code)
+                            tmp_f = tf.name
+                        res = subprocess.run(["pkexec", "cp", tmp_f, target_file], capture_output=True, timeout=20)
+                        if res.returncode == 0:
+                            written = True
+                    finally:
+                        if tmp_f and os.path.exists(tmp_f):
+                            try:
+                                os.remove(tmp_f)
+                            except Exception:
+                                pass
                 if not written:
                     raise PermissionError(f"'{target_file}' dizinine doğrudan yazma izni yok! Terminalden 'sudo tahta-kilit-guncelle' çalıştırabilirsiniz.")
 
@@ -2079,7 +2197,12 @@ class SettingsOverlayWidget(QWidget):
         self.lbl_status.setText("🔄 GitHub ile bağlantı kuruluyor, lütfen bekleyiniz...")
         self.lbl_status.setStyleSheet("color: #38bdf8; font-weight: bold; border: none; background: transparent;")
 
-        self.update_thread = UpdateWorkerThread()
+        self.update_thread = UpdateWorkerThread(
+            only_if_newer=False,
+            server_ws_url=getattr(self.lock_window, "sunucu_url", ""),
+            board_key=getattr(self.lock_window, "tahta_anahtar", ""),
+            totp_secret=getattr(self.lock_window, "totp_secret", ""),
+        )
         self.update_thread.progress_changed.connect(self._on_update_progress)
         self.update_thread.finished_success.connect(self._on_update_success)
         self.update_thread.failed_error.connect(self._on_update_error)
@@ -3102,6 +3225,7 @@ class LockScreenWindow(QMainWindow):
         self.ogretmen_pin = self.cfg.get("GENEL", "ogretmen_pin", fallback=hash_local_secret(DEFAULT_TEACHER_PIN))
         self.yonetici_sifre = self.cfg.get("GENEL", "yonetici_sifre", fallback=hash_local_secret("admin123"))
         self.tahta_anahtar = self.cfg.get("GENEL", "tahta_anahtar", fallback="").strip()
+        self.totp_secret = self.cfg.get("GENEL", "totp_secret", fallback="").strip()
 
         self.entered_pin = ""
         self.is_locked = True
@@ -3656,7 +3780,12 @@ class LockScreenWindow(QMainWindow):
     def generate_qr(self):
         import urllib.parse
         encoded_name = urllib.parse.quote(self.sinif_adi)
-        qr_content = f"etap://unlock?board={self.cihaz_id}&name={encoded_name}&t={int(time.time())}"
+        ts = int(time.time())
+        qr_key = self.totp_secret or self.tahta_anahtar
+        qr_content = f"etap://unlock?board={self.cihaz_id}&name={encoded_name}&t={ts}"
+        if qr_key:
+            sig = sign_qr_timestamp(self.cihaz_id, ts, qr_key)
+            qr_content += f"&sig={sig}"
 
         qr = qrcode.QRCode(
             version=1,
@@ -3756,14 +3885,15 @@ class LockScreenWindow(QMainWindow):
         if time.time() < self.lockout_until:
             return
 
-        now_sec = int(time.time())
-        step = now_sec // 30
-        secret_salt = 7919
-        totp_code = str((step * secret_salt + 104729) % 10000).zfill(4)
+        # Güvenlik Koruması: Açık 7919 formülü ve sabit '1234' kaldırıldı!
+        # Gizli anahtarlı RFC 6238 TOTP veya yetkili şifresi açar.
+        is_valid = False
+        if self.totp_secret:
+            is_valid = verify_totp_code(self.entered_pin, self.totp_secret)
+        else:
+            is_valid = verify_local_secret(self.entered_pin, self.ogretmen_pin)
 
-        # Güvenlik Koruması: Sabit '1234' kaldırıldı!
-        # Sadece öğretmenin telefonundaki 30 saniyelik dinamik TOTP kodu veya yetkili şifresi açar.
-        if self.entered_pin == totp_code or verify_local_secret(self.entered_pin, self.yonetici_sifre):
+        if is_valid or verify_local_secret(self.entered_pin, self.yonetici_sifre):
             self.failed_pin_attempts = 0
             self.lockout_until = 0.0
             self.clear_pin()
@@ -3905,6 +4035,13 @@ class LockScreenWindow(QMainWindow):
             incoming_tpin = str(data.get("teacher_pin") or "").strip()
             if incoming_tpin and bool(data.get("teacher_pin_custom", False)):
                 self.update_teacher_pin(incoming_tpin)
+            incoming_totp = str(data.get("totp_secret") or "").strip()
+            if incoming_totp:
+                self.update_security_provisioning(totp_secret=incoming_totp)
+        elif action == "provision_security":
+            new_key = str(data.get("board_key") or "").strip()
+            new_totp = str(data.get("totp_secret") or "").strip()
+            self.update_security_provisioning(board_key=new_key, totp_secret=new_totp)
         elif action == "update_school_name":
             new_school = data.get("school_name", "").strip()
             if new_school:
@@ -3991,7 +4128,12 @@ class LockScreenWindow(QMainWindow):
             if getattr(self, "ws_thread", None):
                 self.ws_thread.send_status_update("updating", "Güncelleme başlatıldı...")
 
-        self.remote_update_thread = UpdateWorkerThread(only_if_newer=only_if_newer)
+        self.remote_update_thread = UpdateWorkerThread(
+            only_if_newer=only_if_newer,
+            server_ws_url=self.sunucu_url,
+            board_key=self.tahta_anahtar,
+            totp_secret=self.totp_secret,
+        )
         self.remote_update_thread.update_started.connect(self._on_auto_update_started)
         self.remote_update_thread.progress_changed.connect(self._on_remote_update_progress)
         self.remote_update_thread.finished_success.connect(self._on_remote_update_success)
@@ -4108,6 +4250,29 @@ class LockScreenWindow(QMainWindow):
         self.cfg.set("GENEL", "ogretmen_pin", self.ogretmen_pin)
         save_config(self.cfg)
 
+    def update_security_provisioning(self, board_key: str = "", totp_secret: str = ""):
+        """Sunucudan gelen gizli tahta anahtarını ve TOTP tohumunu kalıcı olarak kaydeder."""
+        changed = False
+        clean_key = (board_key or "").strip()
+        clean_totp = (totp_secret or "").strip()
+
+        if clean_key and clean_key != self.tahta_anahtar:
+            self.tahta_anahtar = clean_key
+            self.cfg.set("GENEL", "tahta_anahtar", clean_key)
+            if hasattr(self, "ws_thread") and self.ws_thread:
+                self.ws_thread.board_key = clean_key
+                self.ws_thread._build_url()
+            changed = True
+
+        if clean_totp and clean_totp != self.totp_secret:
+            self.totp_secret = clean_totp
+            self.cfg.set("GENEL", "totp_secret", clean_totp)
+            changed = True
+
+        if changed:
+            save_config(self.cfg)
+            self.generate_qr()
+
     def show_announcement(self, message: str, duration_sec: int = 120, link_url: str = "", link_label: str = ""):
         play_alert_sound()
         self.current_announcement = {
@@ -4170,20 +4335,17 @@ class LockScreenWindow(QMainWindow):
                 pass
 
     def start_file_receive(self, data: dict):
-        """Sunucudan gelen yönetici dosya gönderimini masaüstüne arka planda indirir."""
+        """Sunucudan gelen yönetici dosya gönderimini yalnızca kendi sunucusundan masaüstüne indirir."""
         download_path = (data.get("download_path") or "").strip()
         filename = (data.get("filename") or "dosya").strip()
         open_after = bool(data.get("open_after", False))
         if not download_path:
             return
 
-        if download_path.startswith("http://") or download_path.startswith("https://"):
-            full_url = download_path
-        else:
-            base_url = derive_http_base_url(self.sunucu_url)
-            if not base_url:
-                return
-            full_url = f"{base_url}{download_path}"
+        full_url = is_trusted_download_url(download_path, self.sunucu_url)
+        if not full_url:
+            print(f"[FILE] Güvensiz veya harici indirme adresi reddedildi: {download_path}")
+            return
 
         dest_dir = get_user_desktop_dir()
         if not self.is_locked:
@@ -4191,7 +4353,7 @@ class LockScreenWindow(QMainWindow):
                 self.desktop_update_banner = DesktopUpdateBanner()
             self.desktop_update_banner.show_top_right("📥 İdare Dosya Gönderiyor", f"{filename} (%0)")
 
-        worker = FileDownloadThread(full_url, dest_dir, filename, open_after=open_after, parent=self)
+        worker = FileDownloadThread(full_url, dest_dir, filename, open_after=open_after, board_key=self.tahta_anahtar, parent=self)
         worker.progress_changed.connect(self._on_file_progress)
         worker.finished_ok.connect(self._on_file_received)
         worker.failed.connect(self._on_file_failed)
