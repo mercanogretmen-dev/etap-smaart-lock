@@ -1,10 +1,11 @@
 // ETAP Akıllı Kilit - Service Worker (PWA Desteği & Çevrimdışı Mod)
-const CACHE_NAME = 'etap-smartlock-v0.8.0';
+const CACHE_NAME = 'etap-smartlock-v0.9.0';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
-  '/style.css?v=0.8.0',
-  '/app.js?v=0.8.0',
+  '/style.css?v=0.9.0',
+  '/app.js?v=0.9.0',
+  '/vendor/html5-qrcode.min.js',
   '/manifest.json',
   '/icons/icon-192.png',
   '/icons/icon-512.png',

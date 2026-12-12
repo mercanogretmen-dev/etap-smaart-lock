@@ -20,3 +20,13 @@ BOARD_API_KEY = os.getenv("BOARD_API_KEY", "").strip()
 
 # İzin Verilen CORS Kökenleri (Virgülle ayrılmış URL'ler veya '*')
 ALLOWED_ORIGINS = os.getenv("ALLOWED_ORIGINS", "*").strip()
+
+# Üretimde Swagger/OpenAPI Dokümantasyonunu Gizle (Geliştirme için 'true' yapılabilir)
+ENABLE_API_DOCS = os.getenv("ENABLE_API_DOCS", "false").strip().lower() == "true"
+
+# Güvenilen Reverse Proxy Sayısı (Render için 1: X-Forwarded-For sondan indeks)
+TRUSTED_PROXY_COUNT = max(0, int(os.getenv("TRUSTED_PROXY_COUNT", "1")))
+
+# WebSocket Eşzamanlı Bağlantı Sınırları (DoS Koruması)
+MAX_WS_CONNECTIONS = int(os.getenv("MAX_WS_CONNECTIONS", "200"))
+MAX_WS_PER_IP = int(os.getenv("MAX_WS_PER_IP", "50"))

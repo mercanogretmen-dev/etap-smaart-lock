@@ -47,7 +47,8 @@ class TestEtapSmartLockSystem(unittest.TestCase):
         res_index = self.client.get("/")
         self.assertEqual(res_index.status_code, 200)
         self.assertIn("Tahta Kilit", res_index.text)
-        self.assertIn("html5-qrcode", res_index.text)
+        self.assertIn("/vendor/html5-qrcode.min.js", res_index.text)
+        self.assertNotIn("unpkg.com", res_index.text)
         self.assertIn("selectedBoardTrigger", res_index.text)
         self.assertIn("boardPickerSheet", res_index.text)
         self.assertIn("teacherBoardGrid", res_index.text)
@@ -63,11 +64,16 @@ class TestEtapSmartLockSystem(unittest.TestCase):
         self.assertIn("btnUpdatePins", res_index.text)
         self.assertIn("offlinePinGate", res_index.text)
         self.assertIn("offlineTotpContent", res_index.text)
-        self.assertIn("v0.8.0", res_index.text)
+        self.assertIn("v0.9.0", res_index.text)
         self.assertEqual(res_index.headers.get("X-Content-Type-Options"), "nosniff")
         self.assertEqual(res_index.headers.get("X-Frame-Options"), "DENY")
+        self.assertIn("default-src 'self'", res_index.headers.get("Content-Security-Policy", ""))
         self.assertNotIn("customBoardInput", res_index.text)
         self.assertNotIn("boardSelect", res_index.text)
+
+        res_vendor = self.client.get("/vendor/html5-qrcode.min.js")
+        self.assertEqual(res_vendor.status_code, 200)
+        self.assertIn("Html5Qrcode", res_vendor.text)
 
         res_css = self.client.get("/style.css")
         self.assertEqual(res_css.status_code, 200)
@@ -151,8 +157,13 @@ class TestEtapSmartLockSystem(unittest.TestCase):
         """Tahtanın canlı WebSocket bağlantısını, kilit açma/kapama ve anons akışını test eder."""
         board_id = "10-B"
 
+        # Yetkisiz /api/boards erişimi reddedilmeli; geçerli öğretmen bileti ile açılmalı
+        self.assertEqual(self.client.get("/api/boards").status_code, 401)
+        teacher_tok = self.client.post("/api/teacher/verify", json={"pin": config.TEACHER_PIN}).json()["token"]
+        t_headers = {"X-Teacher-Token": teacher_tok}
+
         # Henüz tahta bağlı değilken liste boş olmalı
-        res = self.client.get("/api/boards")
+        res = self.client.get("/api/boards", headers=t_headers)
         self.assertEqual(res.status_code, 200)
         self.assertEqual(len(res.json()["boards"]), 0)
 
@@ -164,7 +175,7 @@ class TestEtapSmartLockSystem(unittest.TestCase):
             self.assertEqual(welcome_msg.get("board_id"), board_id)
 
             # 2. Tahtalar listesinde çevrimiçi görünmeli
-            res = self.client.get("/api/boards")
+            res = self.client.get("/api/boards", headers=t_headers)
             boards = res.json()["boards"]
             self.assertEqual(len(boards), 1)
             self.assertEqual(boards[0]["id"], board_id)
@@ -185,7 +196,7 @@ class TestEtapSmartLockSystem(unittest.TestCase):
             self.assertEqual(board_cmd.get("by"), "teacher")
 
             # Tahta durumu 'unlocked' olarak güncellenmeli
-            res = self.client.get("/api/boards")
+            res = self.client.get("/api/boards", headers=t_headers)
             self.assertEqual(res.json()["boards"][0]["status"], "unlocked")
 
             # 4. Öğretmen telefonundan kilitleme emri gönderir
@@ -567,8 +578,11 @@ class TestEtapSmartLockSystem(unittest.TestCase):
             with self.client.websocket_connect("/ws/board/etap-upd-2?name=10-B&version=v0.4.0") as ws2:
                 ws2.receive_json()  # welcome
 
+                admin_tok = self.client.post("/api/admin/verify", json={"admin_pin": config.ADMIN_PIN}).json()["token"]
+                a_headers = {"X-Admin-Token": admin_tok}
+
                 # Tahta listesinde sürüm bilgileri dönmeli
-                res_boards = self.client.get("/api/boards")
+                res_boards = self.client.get("/api/boards", headers=a_headers)
                 self.assertEqual(res_boards.status_code, 200)
                 boards_map = {b["id"]: b for b in res_boards.json()["boards"]}
                 self.assertEqual(boards_map["etap-upd-1"]["version"], "v0.3.1")
@@ -592,7 +606,7 @@ class TestEtapSmartLockSystem(unittest.TestCase):
                     "detail": "%50 - Yeni sürüm kodları indiriliyor...",
                     "version": "v0.3.1"
                 })
-                res_updating = self.client.get("/api/boards")
+                res_updating = self.client.get("/api/boards", headers=a_headers)
                 upd_map = {b["id"]: b for b in res_updating.json()["boards"]}
                 self.assertEqual(upd_map["etap-upd-1"]["status"], "updating")
                 self.assertEqual(upd_map["etap-upd-1"]["update_msg"], "%50 - Yeni sürüm kodları indiriliyor...")
@@ -700,18 +714,18 @@ class TestEtapSmartLockSystem(unittest.TestCase):
                 finally:
                     manager.send_to_board = orig_send
 
-        # 3. version.json ve istemci APP_VERSION uyumu (v0.8.0)
+        # 3. version.json ve istemci APP_VERSION uyumu (v0.9.0)
         with open(os.path.join(PROJECT_ROOT, "version.json"), "r", encoding="utf-8") as vf:
             ver_json = _json.load(vf)
-        self.assertEqual(ver_json.get("version"), "v0.8.0")
+        self.assertEqual(ver_json.get("version"), "v0.9.0")
 
         spec = importlib.util.spec_from_file_location(
-            "kilit_ekrani_v08",
+            "kilit_ekrani_v09",
             os.path.join(PROJECT_ROOT, "client-tahta", "kilit_ekrani.py")
         )
         mod_kilit = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod_kilit)
-        self.assertEqual(mod_kilit.APP_VERSION, "v0.8.0")
+        self.assertEqual(mod_kilit.APP_VERSION, "v0.9.0")
         self.assertEqual(ver_json.get("version"), mod_kilit.APP_VERSION)
 
     # -------------------------------------------------------------------------
@@ -791,12 +805,12 @@ class TestEtapSmartLockSystem(unittest.TestCase):
 
         # 5. İstemci yardımcıları doğrulaması
         spec = importlib.util.spec_from_file_location(
-            "kilit_ekrani_v08_file",
+            "kilit_ekrani_v09_file",
             os.path.join(PROJECT_ROOT, "client-tahta", "kilit_ekrani.py")
         )
         mod_kilit = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod_kilit)
-        self.assertEqual(mod_kilit.APP_VERSION, "v0.8.0")
+        self.assertEqual(mod_kilit.APP_VERSION, "v0.9.0")
         self.assertEqual(
             mod_kilit.derive_http_base_url("wss://etap-smaart-lock.onrender.com/ws/board/"),
             "https://etap-smaart-lock.onrender.com"
@@ -916,12 +930,24 @@ class TestEtapSmartLockSystem(unittest.TestCase):
                 self.assertFalse(manager.check_teacher_pin("0000"))
                 self.assertFalse(manager.check_admin_pin("0000"))
 
-                # Test amacıyla PIN RAM durumu
+                # Test amacıyla PIN RAM durumu:
+                # 1) BOARD_API_KEY boşken düz metin teacher_pin sızmamalı
                 config.TEACHER_PIN = "5678"
-                with self.client.websocket_connect("/ws/board/pin-b2?name=12-B&version=v0.8.0") as ws2:
+                with self.client.websocket_connect("/ws/board/pin-b2?name=12-B&version=v0.9.0") as ws2:
                     welcome2 = ws2.receive_json()
-                    self.assertEqual(welcome2.get("teacher_pin"), "5678")
+                    self.assertEqual(welcome2.get("teacher_pin"), "")
                     self.assertIs(welcome2.get("teacher_pin_custom"), True)
+
+                # 2) BOARD_API_KEY ile doğrulanmış tahtada ise senkronize edilmeli
+                orig_bkey = config.BOARD_API_KEY
+                config.BOARD_API_KEY = "sync-key-test"
+                try:
+                    with self.client.websocket_connect("/ws/board/pin-b3?name=12-C&version=v0.9.0&key=sync-key-test") as ws3:
+                        welcome3 = ws3.receive_json()
+                        self.assertEqual(welcome3.get("teacher_pin"), "5678")
+                        self.assertIs(welcome3.get("teacher_pin_custom"), True)
+                finally:
+                    config.BOARD_API_KEY = orig_bkey
         finally:
             config.TEACHER_PIN = orig_teacher_pin
             config.ADMIN_PIN = orig_admin_pin
@@ -1100,8 +1126,8 @@ class TestEtapSmartLockSystem(unittest.TestCase):
             self.assertNotIn("admin_pin", saved_json)
             self.assertNotIn("4321", raw_json_text)
             self.assertNotIn("7777", raw_json_text)
-            self.assertTrue(saved_json.get("teacher_pin_hash", "").startswith("sha256$"))
-            self.assertTrue(saved_json.get("admin_pin_hash", "").startswith("sha256$"))
+            self.assertTrue(saved_json.get("teacher_pin_hash", "").startswith("pbkdf2_sha256$"))
+            self.assertTrue(saved_json.get("admin_pin_hash", "").startswith("pbkdf2_sha256$"))
 
             # 4. Öğretmen TOTP kapısı doğrulama uç noktası (/api/teacher/verify)
             self.assertEqual(self.client.post("/api/teacher/verify", json={"pin": "0000"}).status_code, 401)
@@ -1182,6 +1208,119 @@ class TestEtapSmartLockSystem(unittest.TestCase):
             config.TEACHER_PIN = orig_teacher_pin
             config.ADMIN_PIN = orig_admin_pin
             config.BOARD_API_KEY = orig_board_key
+            manager.school_name = DEFAULT_SCHOOL_NAME if not orig_school_name else orig_school_name
+            manager.school_name_custom = orig_school_custom
+            manager.teacher_pin_custom = orig_tp_custom
+            manager.admin_pin_custom = orig_ap_custom
+            manager.teacher_pin_hash = orig_tp_hash
+            manager.admin_pin_hash = orig_ap_hash
+            manager.save_settings()
+            rate_limiter.reset()
+
+    # -------------------------------------------------------------------------
+    # 15. Faz 1 Güvenlik Sertleştirme Testi (v0.9.0)
+    # -------------------------------------------------------------------------
+    def test_15_phase1_security_hardening_v090(self):
+        """Swagger gizleme, proxy IP spoofing engeli, global hız sınırı, /api/boards yetkisi, PBKDF2, alfanümerik İdare şifresi, XSS ve WS sınırlarını doğrular."""
+        import json as _json
+        from server.main import DEFAULT_SCHOOL_NAME, SETTINGS_FILE, hash_secret, verify_secret
+
+        orig_teacher_pin = config.TEACHER_PIN
+        orig_admin_pin = config.ADMIN_PIN
+        orig_school_name = manager.school_name
+        orig_school_custom = manager.school_name_custom
+        orig_tp_custom = manager.teacher_pin_custom
+        orig_ap_custom = manager.admin_pin_custom
+        orig_tp_hash = manager.teacher_pin_hash
+        orig_ap_hash = manager.admin_pin_hash
+
+        try:
+            # 1. Üretimde /docs, /redoc ve /openapi.json kapalı olmalı
+            self.assertEqual(self.client.get("/docs").status_code, 404)
+            self.assertEqual(self.client.get("/redoc").status_code, 404)
+            self.assertEqual(self.client.get("/openapi.json").status_code, 404)
+
+            # 2. X-Forwarded-For spoofing koruması: İlk değer değişse bile sondaki gerçek proxy IP yakalanmalı
+            rate_limiter.reset()
+            for i in range(4):
+                res_spoof = self.client.post(
+                    "/api/admin/verify",
+                    headers={"X-Forwarded-For": f"10.0.0.{i + 1}, 203.0.113.9"},
+                    json={"admin_pin": "wrong"}
+                )
+                self.assertEqual(res_spoof.status_code, 401)
+            res_blocked = self.client.post(
+                "/api/admin/verify",
+                headers={"X-Forwarded-For": "172.16.99.99, 203.0.113.9"},
+                json={"admin_pin": "wrong"}
+            )
+            self.assertEqual(res_blocked.status_code, 429)
+
+            # 3. Dağıtık farklı gerçek IP'lerden gelen denemelerde global limit (25 deneme -> 429)
+            rate_limiter.reset()
+            for i in range(24):
+                r_dist = self.client.post(
+                    "/api/teacher/verify",
+                    headers={"X-Forwarded-For": f"198.51.100.{i + 1}"},
+                    json={"pin": "0000"}
+                )
+                self.assertEqual(r_dist.status_code, 401)
+            r_global_block = self.client.post(
+                "/api/teacher/verify",
+                headers={"X-Forwarded-For": "198.51.100.250"},
+                json={"pin": "0000"}
+            )
+            self.assertEqual(r_global_block.status_code, 429)
+            rate_limiter.reset()
+
+            # 4. GET /api/boards yetkilendirme (anonim 401, X-Teacher-Token ve X-Admin-Token 200)
+            self.assertEqual(self.client.get("/api/boards").status_code, 401)
+            t_res = self.client.post("/api/teacher/verify", json={"pin": orig_teacher_pin})
+            self.assertEqual(t_res.status_code, 200)
+            t_tok = t_res.json().get("token")
+            self.assertTrue(t_tok)
+            self.assertEqual(self.client.get("/api/boards", headers={"X-Teacher-Token": t_tok}).status_code, 200)
+
+            a_tok = self.client.post("/api/admin/verify", json={"admin_pin": orig_admin_pin}).json()["token"]
+            self.assertEqual(self.client.get("/api/boards", headers={"X-Admin-Token": a_tok}).status_code, 200)
+
+            # 5. PBKDF2-HMAC-SHA256 tuzlu özet & Alfanümerik İdare şifresi
+            h1 = hash_secret("Okul2026!#")
+            h2 = hash_secret("Okul2026!#")
+            self.assertTrue(h1.startswith("pbkdf2_sha256$200000$"))
+            self.assertNotEqual(h1, h2, "Her PBKDF2 özetlemede farklı rastgele tuz kullanılmalı")
+            self.assertTrue(verify_secret("Okul2026!#", h1))
+            self.assertFalse(verify_secret("YanlisSifre", h1))
+
+            res_alpha = self.client.post(
+                "/api/settings/pins",
+                headers={"X-Admin-Token": a_tok},
+                json={"new_admin_pin": "Okul2026!#"}
+            )
+            self.assertEqual(res_alpha.status_code, 200)
+            self.assertEqual(self.client.post("/api/admin/verify", json={"admin_pin": "Okul2026!#"}).status_code, 200)
+
+            with open(SETTINGS_FILE, "r", encoding="utf-8") as sf:
+                saved = _json.load(sf)
+            self.assertTrue(saved.get("admin_pin_hash", "").startswith("pbkdf2_sha256$"))
+
+            # 6. Mobil app.js içinde DOM XSS temizliği ve görsel URI doğrulaması
+            with open(os.path.join(PROJECT_ROOT, "server", "static", "app.js"), "r", encoding="utf-8") as af:
+                js_src = af.read()
+            self.assertIn("isSafeImageDataUri", js_src)
+            fleet_start = js_src.index("function renderAdminBoardFleet")
+            fleet_end = js_src.index("function togglePreviewWall")
+            fleet_body = js_src[fleet_start:fleet_end]
+            self.assertNotIn("onclick=", fleet_body)
+            self.assertNotIn(".innerHTML = `", fleet_body)
+
+            # 7. Geçersiz board_id WebSocket reddedilmeli
+            with self.assertRaises(Exception):
+                with self.client.websocket_connect("/ws/board/bad$id") as ws_bad:
+                    ws_bad.receive_json()
+        finally:
+            config.TEACHER_PIN = orig_teacher_pin
+            config.ADMIN_PIN = orig_admin_pin
             manager.school_name = DEFAULT_SCHOOL_NAME if not orig_school_name else orig_school_name
             manager.school_name_custom = orig_school_custom
             manager.teacher_pin_custom = orig_tp_custom

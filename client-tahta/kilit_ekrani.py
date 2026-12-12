@@ -44,7 +44,7 @@ from PyQt6.QtWidgets import (
 APP_NAME = "Tahta Kilit"
 APP_SUBTITLE = "Etkileşimli Tahta Kilit Uygulaması"
 DEVELOPER_NAME = "MERCAN ROBOTİK"
-APP_VERSION = "v0.8.0"
+APP_VERSION = "v0.9.0"
 DEFAULT_SCHOOL_NAME = "T.C. MİLLÎ EĞİTİM BAKANLIĞI — ETKİLEŞİMLİ TAHTA SİSTEMİ"
 DEFAULT_TEACHER_PIN = "1234"
 
@@ -2423,7 +2423,7 @@ class AdminSettingsAuthOverlayWidget(QWidget):
         self.input_pwd.setEchoMode(QLineEdit.EchoMode.Password)
         self.input_pwd.setFont(QFont("Segoe UI", 16, QFont.Weight.Bold))
         self.input_pwd.setFixedHeight(46)
-        self.input_pwd.setPlaceholderText("Yönetici şifresi (admin123)...")
+        self.input_pwd.setPlaceholderText("Yönetici şifresini giriniz...")
         self.input_pwd.setStyleSheet("""
             QLineEdit {
                 background: #060f1e;

@@ -9,9 +9,10 @@ let cachedOnlineBoards = [];
 let selectedBoard = { id: "", name: "", status: "" };
 let isAdminAuthenticated = false;
 let adminSessionToken = "";
+let teacherSessionToken = localStorage.getItem("etap_teacher_token") || "";
 
 // Sayfa yüklendiğinde
-document.addEventListener("DOMContentLoaded", () => {
+document.addEventListener("DOMContentLoaded", async () => {
   // Eski önbellekte kalmış idare PIN kaydını temizle (İdare sekmesi her açılışta giriş ister)
   localStorage.removeItem("etap_admin_pin");
 
@@ -36,6 +37,26 @@ document.addEventListener("DOMContentLoaded", () => {
   updateSelectedBoardBadge();
   renderAdminGateState();
   renderOfflineGateState();
+
+  // Eski sürümden kayıtlı öğretmen PIN'i varsa bir kez oturum bileti al
+  if (savedPin && !teacherSessionToken) {
+    try {
+      const vRes = await fetch("/api/teacher/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pin: savedPin })
+      });
+      if (vRes.ok) {
+        const vData = await vRes.json();
+        if (vData.token) {
+          teacherSessionToken = vData.token;
+          localStorage.setItem("etap_teacher_token", teacherSessionToken);
+          localStorage.setItem("etap_teacher_verified", "true");
+          renderOfflineGateState();
+        }
+      }
+    } catch (e) {}
+  }
 
   // Çevrimiçi tahtaları listele
   fetchOnlineBoards();
@@ -64,6 +85,21 @@ function getAdminHeaders(extra = {}) {
     headers["X-Admin-Token"] = token;
   }
   return headers;
+}
+
+function getBoardReadHeaders(extra = {}) {
+  const headers = { ...extra };
+  const adminTok = getAdminTokenValue();
+  if (adminTok) {
+    headers["X-Admin-Token"] = adminTok;
+  } else if (teacherSessionToken) {
+    headers["X-Teacher-Token"] = teacherSessionToken;
+  }
+  return headers;
+}
+
+function isSafeImageDataUri(val) {
+  return typeof val === "string" && /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(val.trim());
 }
 
 function renderOfflineGateState() {
@@ -117,6 +153,10 @@ async function verifyOfflineTabAccess() {
     if (res.ok && data.success) {
       localStorage.setItem("etap_teacher_verified", "true");
       localStorage.setItem("etap_teacher_pin", pin);
+      if (data.token) {
+        teacherSessionToken = data.token;
+        localStorage.setItem("etap_teacher_token", teacherSessionToken);
+      }
       const teacherPinInput = document.getElementById("teacherPin");
       if (teacherPinInput) {
         teacherPinInput.value = pin;
@@ -124,6 +164,7 @@ async function verifyOfflineTabAccess() {
       }
       input.value = "";
       renderOfflineGateState();
+      fetchOnlineBoards();
       showToast("Öğretmen doğrulandı. Acil PIN ekranı açıldı.", "success");
     } else {
       const msg = data.detail || "Hatalı Öğretmen PIN Kodu!";
@@ -333,9 +374,29 @@ function switchAdminSubTab(subTabName) {
 async function fetchOnlineBoards() {
   const adminTarget = document.getElementById("adminTarget");
   const adminFileTarget = document.getElementById("adminFileTarget");
+  const headers = getBoardReadHeaders();
+
+  if (!headers["X-Admin-Token"] && !headers["X-Teacher-Token"]) {
+    const grid = document.getElementById("teacherBoardGrid");
+    if (grid) {
+      grid.innerHTML = '<div class="board-grid-empty">🔒 Sınıfları görmek için önce Öğretmen PIN kodunuzu girin</div>';
+    }
+    return;
+  }
 
   try {
-    const res = await fetch("/api/boards?online_only=true");
+    const res = await fetch("/api/boards?online_only=true", { headers });
+    if (res.status === 401) {
+      if (!headers["X-Admin-Token"]) {
+        teacherSessionToken = "";
+        localStorage.removeItem("etap_teacher_token");
+      }
+      const grid = document.getElementById("teacherBoardGrid");
+      if (grid) {
+        grid.innerHTML = '<div class="board-grid-empty">🔒 Sınıfları görmek için önce Öğretmen PIN kodunuzu girin</div>';
+      }
+      return;
+    }
     const data = await res.json();
 
     if (data.success && data.boards) {
@@ -653,7 +714,7 @@ function toggleTeacherPinEditor(forceState) {
   }
 }
 
-function saveAndCollapseTeacherPin() {
+async function saveAndCollapseTeacherPin() {
   const pinInput = document.getElementById("teacherPin");
   const val = (pinInput?.value || "").trim();
   if (!val) {
@@ -661,9 +722,37 @@ function saveAndCollapseTeacherPin() {
     if (pinInput) pinInput.focus();
     return;
   }
-  localStorage.setItem("etap_teacher_pin", val);
-  updateTeacherPinUI(false);
-  showToast("Öğretmen PIN kodu kaydedildi.", "success");
+
+  try {
+    const res = await fetch("/api/teacher/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pin: val })
+    });
+    const data = await res.json();
+    if (res.ok && data.success) {
+      localStorage.setItem("etap_teacher_pin", val);
+      localStorage.setItem("etap_teacher_verified", "true");
+      if (data.token) {
+        teacherSessionToken = data.token;
+        localStorage.setItem("etap_teacher_token", teacherSessionToken);
+      }
+      renderOfflineGateState();
+      updateTeacherPinUI(false);
+      fetchOnlineBoards();
+      showToast("Öğretmen PIN doğrulandı ve kaydedildi.", "success");
+    } else {
+      showToast(data.detail || "Hatalı Öğretmen PIN Kodu!", "error");
+      if (pinInput) {
+        pinInput.focus();
+        pinInput.select();
+      }
+    }
+  } catch (err) {
+    localStorage.setItem("etap_teacher_pin", val);
+    updateTeacherPinUI(false);
+    showToast("Öğretmen PIN kodu yerel olarak kaydedildi.", "info");
+  }
 }
 
 // -------------------------------------------------------------
@@ -780,6 +869,10 @@ async function sendUnlock() {
 
     if (res.ok && data.success) {
       localStorage.setItem("etap_teacher_verified", "true");
+      if (data.teacher_token) {
+        teacherSessionToken = data.teacher_token;
+        localStorage.setItem("etap_teacher_token", teacherSessionToken);
+      }
       renderOfflineGateState();
       showToast(data.message, "success");
       updateTeacherPinUI(false);
@@ -826,6 +919,10 @@ async function sendLock() {
 
     if (res.ok && data.success) {
       localStorage.setItem("etap_teacher_verified", "true");
+      if (data.teacher_token) {
+        teacherSessionToken = data.teacher_token;
+        localStorage.setItem("etap_teacher_token", teacherSessionToken);
+      }
       renderOfflineGateState();
       showToast(data.message, "success");
     } else {
@@ -1188,13 +1285,14 @@ async function sendPinUpdate() {
   }
 
   const pinRegex = /^\d{4,8}$/;
+  const adminPwdRegex = /^[\x21-\x7e]{4,32}$/;
   if (newTeacherPin && !pinRegex.test(newTeacherPin)) {
     showToast("Öğretmen PIN kodu 4 ile 8 hane arasında sadece rakamlardan oluşmalıdır!", "error");
     newTeacherEl?.focus();
     return;
   }
-  if (newAdminPin && !pinRegex.test(newAdminPin)) {
-    showToast("İdare PIN kodu 4 ile 8 hane arasında sadece rakamlardan oluşmalıdır!", "error");
+  if (newAdminPin && !adminPwdRegex.test(newAdminPin)) {
+    showToast("İdare şifresi 4 ile 32 karakter arasında olmalı ve boşluk içermemelidir!", "error");
     newAdminEl?.focus();
     return;
   }
@@ -1281,11 +1379,11 @@ function renderAdminBoardFleet(boards) {
   container.classList.toggle("wall-mode", previewWallActive);
 
   if (!boards || boards.length === 0) {
-    container.innerHTML = `
-      <div style="text-align:center; padding:18px; color:#94a3b8; font-size:0.88rem; grid-column: 1 / -1;">
-        ⚠️ Şu anda açık ve çevrimiçi olan akıllı tahta bulunmuyor.
-      </div>
-    `;
+    container.innerHTML = "";
+    const emptyEl = document.createElement("div");
+    emptyEl.style.cssText = "text-align:center; padding:18px; color:#94a3b8; font-size:0.88rem; grid-column: 1 / -1;";
+    emptyEl.textContent = "⚠️ Şu anda açık ve çevrimiçi olan akıllı tahta bulunmuyor.";
+    container.appendChild(emptyEl);
     return;
   }
 
@@ -1296,46 +1394,88 @@ function renderAdminBoardFleet(boards) {
     let statusText = isUnlocked ? "🟢 Açık (Derste)" : "🔒 Kilitli (Beklemede)";
     let statusClass = isUnlocked ? "online-unlocked" : "online-locked";
     if (isUpdating) {
-      statusText = b.update_msg ? `🔄 ${escapeHtml(b.update_msg)}` : "🔄 Güncelleniyor...";
+      statusText = b.update_msg ? `🔄 ${b.update_msg}` : "🔄 Güncelleniyor...";
       statusClass = "online-updating";
     }
     const displayName = b.name || b.id;
-    const versionBadge = b.version
-      ? `<span class="fleet-version-badge">${escapeHtml(b.version)}</span>`
-      : "";
-
-    let thumbBlock = "";
-    if (previewWallActive) {
-      const cachedImg = previewWallImages[b.id] || "";
-      thumbBlock = `
-        <div class="fleet-thumb-box" onclick="openScreenshotModal('${escapeHtml(b.id)}', '${escapeHtml(displayName)}', true)" title="Büyük canlı izlemeyi aç">
-          <img class="fleet-thumb-img${cachedImg ? "" : " hidden"}" data-thumb-board="${escapeHtml(b.id)}" src="${cachedImg}" alt="${escapeHtml(displayName)}">
-          <div class="fleet-thumb-placeholder${cachedImg ? " hidden" : ""}" data-thumb-placeholder="${escapeHtml(b.id)}">🖼️ Kare bekleniyor...</div>
-          <span class="fleet-thumb-badge">▶ Canlı</span>
-        </div>
-      `;
-    }
 
     const card = document.createElement("div");
     card.className = "fleet-card";
-    card.innerHTML = `
-      <div class="fleet-info">
-        <div class="fleet-top-row">
-          <span class="fleet-name">🖥️ ${escapeHtml(displayName)}</span>
-          ${versionBadge}
-        </div>
-        <span class="fleet-status ${statusClass}">${statusText}</span>
-      </div>
-      ${thumbBlock}
-      <div class="fleet-actions">
-        <button type="button" class="btn-update-board" onclick="triggerSingleBoardUpdate('${escapeHtml(b.id)}', '${escapeHtml(displayName)}')" title="Bu tahtayı uzaktan güncelle">
-          🔄 Güncelle
-        </button>
-        <button type="button" class="btn-screenshot" onclick="openScreenshotModal('${escapeHtml(b.id)}', '${escapeHtml(displayName)}')">
-          📸 Ekranı Gör
-        </button>
-      </div>
-    `;
+
+    const infoDiv = document.createElement("div");
+    infoDiv.className = "fleet-info";
+
+    const topRow = document.createElement("div");
+    topRow.className = "fleet-top-row";
+
+    const nameSpan = document.createElement("span");
+    nameSpan.className = "fleet-name";
+    nameSpan.textContent = `🖥️ ${displayName}`;
+    topRow.appendChild(nameSpan);
+
+    if (b.version) {
+      const verSpan = document.createElement("span");
+      verSpan.className = "fleet-version-badge";
+      verSpan.textContent = b.version;
+      topRow.appendChild(verSpan);
+    }
+
+    const statusSpan = document.createElement("span");
+    statusSpan.className = `fleet-status ${statusClass}`;
+    statusSpan.textContent = statusText;
+
+    infoDiv.appendChild(topRow);
+    infoDiv.appendChild(statusSpan);
+    card.appendChild(infoDiv);
+
+    if (previewWallActive) {
+      const cachedImg = isSafeImageDataUri(previewWallImages[b.id]) ? previewWallImages[b.id] : "";
+      const thumbBox = document.createElement("div");
+      thumbBox.className = "fleet-thumb-box";
+      thumbBox.title = "Büyük canlı izlemeyi aç";
+      thumbBox.addEventListener("click", () => openScreenshotModal(b.id, displayName, true));
+
+      const thumbImg = document.createElement("img");
+      thumbImg.className = `fleet-thumb-img${cachedImg ? "" : " hidden"}`;
+      thumbImg.dataset.thumbBoard = b.id;
+      if (cachedImg) thumbImg.src = cachedImg;
+      thumbImg.alt = displayName;
+
+      const thumbPh = document.createElement("div");
+      thumbPh.className = `fleet-thumb-placeholder${cachedImg ? " hidden" : ""}`;
+      thumbPh.dataset.thumbPlaceholder = b.id;
+      thumbPh.textContent = "🖼️ Kare bekleniyor...";
+
+      const thumbBadge = document.createElement("span");
+      thumbBadge.className = "fleet-thumb-badge";
+      thumbBadge.textContent = "▶ Canlı";
+
+      thumbBox.appendChild(thumbImg);
+      thumbBox.appendChild(thumbPh);
+      thumbBox.appendChild(thumbBadge);
+      card.appendChild(thumbBox);
+    }
+
+    const actionsDiv = document.createElement("div");
+    actionsDiv.className = "fleet-actions";
+
+    const btnUpdate = document.createElement("button");
+    btnUpdate.type = "button";
+    btnUpdate.className = "btn-update-board";
+    btnUpdate.title = "Bu tahtayı uzaktan güncelle";
+    btnUpdate.textContent = "🔄 Güncelle";
+    btnUpdate.addEventListener("click", () => triggerSingleBoardUpdate(b.id, displayName));
+
+    const btnShot = document.createElement("button");
+    btnShot.type = "button";
+    btnShot.className = "btn-screenshot";
+    btnShot.textContent = "📸 Ekranı Gör";
+    btnShot.addEventListener("click", () => openScreenshotModal(b.id, displayName));
+
+    actionsDiv.appendChild(btnUpdate);
+    actionsDiv.appendChild(btnShot);
+    card.appendChild(actionsDiv);
+
     container.appendChild(card);
   });
 }
@@ -1447,7 +1587,7 @@ async function fetchPreviewWallTick(sessionId) {
         if (info.frame_hash) {
           previewWallHashes[boardId] = info.frame_hash;
         }
-        if (!info.unchanged && info.image) {
+        if (!info.unchanged && isSafeImageDataUri(info.image)) {
           previewWallImages[boardId] = info.image;
           imgs.forEach(img => {
             if (img.dataset.thumbBoard === boardId) {
@@ -1577,7 +1717,7 @@ async function requestBoardScreenshot(boardId, adminToken, options = {}) {
         return true;
       }
 
-      if (data.image) {
+      if (isSafeImageDataUri(data.image)) {
         img.src = data.image;
         loading.classList.add("hidden");
         wrapper.classList.remove("hidden");

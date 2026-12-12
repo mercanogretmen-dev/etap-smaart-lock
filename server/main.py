@@ -57,7 +57,14 @@ except ImportError:
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("ETAP-Server")
 
-app = FastAPI(title="ETAP Akıllı Kilit & Mobil Yönetim Sistemi", version="0.8.0")
+_enable_docs = getattr(config, "ENABLE_API_DOCS", False)
+app = FastAPI(
+    title="ETAP Akıllı Kilit & Mobil Yönetim Sistemi",
+    version="0.9.0",
+    docs_url="/docs" if _enable_docs else None,
+    redoc_url="/redoc" if _enable_docs else None,
+    openapi_url="/openapi.json" if _enable_docs else None,
+)
 
 # CORS izinleri (ALLOWED_ORIGINS ortam değişkeni ile sınırlandırılabilir)
 _raw_origins = getattr(config, "ALLOWED_ORIGINS", "*").strip()
@@ -65,7 +72,7 @@ _cors_origins = ["*"] if (not _raw_origins or _raw_origins == "*") else [o.strip
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins,
-    allow_credentials=True,
+    allow_credentials=(_cors_origins != ["*"]),
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -79,6 +86,17 @@ async def security_and_cache_headers_middleware(request: Request, call_next):
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["Permissions-Policy"] = "geolocation=(), microphone=()"
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; "
+        "script-src 'self' 'unsafe-inline'; "
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+        "font-src 'self' https://fonts.gstatic.com; "
+        "img-src 'self' data: blob:; "
+        "connect-src 'self'; "
+        "frame-ancestors 'none'; "
+        "base-uri 'self'; "
+        "form-action 'self'"
+    )
 
     path = request.url.path or "/"
     if path == "/" or path.endswith((".html", ".js", ".css")):
@@ -89,39 +107,97 @@ async def security_and_cache_headers_middleware(request: Request, call_next):
 # -------------------------------------------------------------
 # 🛡️ Kriptografik Özetleme, Hız Sınırı & Oturum Token Güvenliği
 # -------------------------------------------------------------
-def hash_secret(plain: str) -> str:
-    """PIN / şifreyi sunucu tuzuna (SECRET_SALT) bağlı tek yönlü SHA-256 özete çevirir."""
+PBKDF2_ITERATIONS = 200_000
+
+
+def _legacy_sha256_secret(plain: str) -> str:
+    """Eski tek turlu sha256$ özetleri ve deterministik token imza anahtarı üretimi."""
     digest = hashlib.sha256(f"{config.SECRET_SALT}:{plain}".encode("utf-8")).hexdigest()
     return f"sha256${digest}"
 
 
+def hash_secret(plain: str) -> str:
+    """PIN / şifreyi rastgele tuzlu PBKDF2-HMAC-SHA256 özete çevirir."""
+    salt = secrets.token_hex(16)
+    dk = hashlib.pbkdf2_hmac(
+        "sha256",
+        plain.encode("utf-8"),
+        f"{config.SECRET_SALT}:{salt}".encode("utf-8"),
+        PBKDF2_ITERATIONS,
+    ).hex()
+    return f"pbkdf2_sha256${PBKDF2_ITERATIONS}${salt}${dk}"
+
+
 def verify_secret(plain: str, expected: str) -> bool:
-    """Sabit zamanlı (timing-safe) olarak düz metin veya sha256$ özetle şifreyi doğrular."""
+    """Sabit zamanlı (timing-safe) olarak PBKDF2, eski sha256$ veya düz metin şifreyi doğrular."""
     if not expected:
         return False
+    if expected.startswith("pbkdf2_sha256$"):
+        parts = expected.split("$")
+        if len(parts) != 4:
+            return False
+        try:
+            iterations = int(parts[1])
+        except ValueError:
+            return False
+        salt, stored_dk = parts[2], parts[3]
+        if iterations < 10_000 or not salt or not stored_dk:
+            return False
+        dk = hashlib.pbkdf2_hmac(
+            "sha256",
+            plain.encode("utf-8"),
+            f"{config.SECRET_SALT}:{salt}".encode("utf-8"),
+            iterations,
+        ).hex()
+        return hmac.compare_digest(dk, stored_dk)
     if expected.startswith("sha256$"):
-        return hmac.compare_digest(hash_secret(plain), expected)
+        return hmac.compare_digest(_legacy_sha256_secret(plain), expected)
     return hmac.compare_digest(plain, expected)
 
 
 class RateLimiter:
-    """IP ve kapsama (admin / teacher) göre kaba kuvvet saldırılarını engeller."""
+    """IP ve global kapsama (admin / teacher) göre kaba kuvvet saldırılarını engeller."""
     MAX_ATTEMPTS = 5
     WINDOW_SECONDS = 300
     LOCKOUT_SECONDS = 300
+    GLOBAL_MAX_ATTEMPTS = 25
+    GLOBAL_WINDOW_SECONDS = 300
+    GLOBAL_LOCKOUT_SECONDS = 300
+    MAX_TRACKED_KEYS = 2000
 
     def __init__(self):
         self.failures: Dict[tuple, List[float]] = defaultdict(list)
         self.blocked_until: Dict[tuple, float] = {}
+        self.global_failures: Dict[str, List[float]] = defaultdict(list)
+        self.global_blocked_until: Dict[str, float] = {}
 
     def reset(self):
         self.failures.clear()
         self.blocked_until.clear()
+        self.global_failures.clear()
+        self.global_blocked_until.clear()
+
+    def _prune_stale(self, now: float):
+        if len(self.failures) > self.MAX_TRACKED_KEYS:
+            cutoff = now - self.WINDOW_SECONDS
+            stale_keys = [k for k, ts_list in list(self.failures.items()) if not ts_list or ts_list[-1] <= cutoff]
+            for k in stale_keys:
+                self.failures.pop(k, None)
+        if len(self.blocked_until) > self.MAX_TRACKED_KEYS:
+            expired = [k for k, until in list(self.blocked_until.items()) if until <= now]
+            for k in expired:
+                self.blocked_until.pop(k, None)
 
     def is_blocked(self, ip: str, scope: str) -> tuple:
+        now = time.time()
+        g_until = self.global_blocked_until.get(scope, 0.0)
+        if g_until > now:
+            return True, max(1, int(g_until - now))
+        if scope in self.global_blocked_until:
+            del self.global_blocked_until[scope]
+
         key = (ip, scope)
         until = self.blocked_until.get(key, 0.0)
-        now = time.time()
         if until > now:
             return True, max(1, int(until - now))
         if key in self.blocked_until:
@@ -129,17 +205,32 @@ class RateLimiter:
         return False, 0
 
     def record_failure(self, ip: str, scope: str) -> int:
-        key = (ip, scope)
         now = time.time()
+        self._prune_stale(now)
+
+        key = (ip, scope)
         cutoff = now - self.WINDOW_SECONDS
         recent = [t for t in self.failures[key] if t > cutoff]
         recent.append(now)
         self.failures[key] = recent
+
+        g_cutoff = now - self.GLOBAL_WINDOW_SECONDS
+        g_recent = [t for t in self.global_failures[scope] if t > g_cutoff]
+        g_recent.append(now)
+        self.global_failures[scope] = g_recent
+
+        lock_sec = 0
         if len(recent) >= self.MAX_ATTEMPTS:
             self.blocked_until[key] = now + self.LOCKOUT_SECONDS
             self.failures[key] = []
-            return self.LOCKOUT_SECONDS
-        return 0
+            lock_sec = max(lock_sec, self.LOCKOUT_SECONDS)
+
+        if len(g_recent) >= self.GLOBAL_MAX_ATTEMPTS:
+            self.global_blocked_until[scope] = now + self.GLOBAL_LOCKOUT_SECONDS
+            self.global_failures[scope] = []
+            lock_sec = max(lock_sec, self.GLOBAL_LOCKOUT_SECONDS)
+
+        return lock_sec
 
     def record_success(self, ip: str, scope: str):
         key = (ip, scope)
@@ -152,11 +243,13 @@ revoked_admin_tokens: Dict[str, float] = {}
 
 
 def get_client_ip(request: Request) -> str:
+    trusted_proxies = getattr(config, "TRUSTED_PROXY_COUNT", 1)
     forwarded = request.headers.get("x-forwarded-for", "").strip()
-    if forwarded:
-        first = forwarded.split(",")[0].strip()
-        if first:
-            return first
+    if trusted_proxies > 0 and forwarded:
+        parts = [p.strip() for p in forwarded.split(",") if p.strip()]
+        if parts:
+            idx = max(0, len(parts) - trusted_proxies)
+            return parts[idx]
     if request.client and request.client.host:
         return request.client.host
     return "unknown"
@@ -178,6 +271,8 @@ class BoardConnectionManager:
         self.board_versions: Dict[str, str] = {}
         # board_id -> canlı güncelleme/durum detay mesajı
         self.board_update_msg: Dict[str, str] = {}
+        # board_id -> bağlantı istemci IP adresi
+        self.board_ips: Dict[str, str] = {}
         # Merkezi Okul / Kurum Adı ve PIN Ayarları (Tüm bağlı tahtalara yayınlanır)
         self.school_name: str = DEFAULT_SCHOOL_NAME
         self.school_name_custom: bool = False
@@ -289,7 +384,12 @@ class BoardConnectionManager:
     def get_admin_key_material(self) -> str:
         if self.admin_pin_custom and self.admin_pin_hash:
             return self.admin_pin_hash
-        return hash_secret(config.ADMIN_PIN)
+        return _legacy_sha256_secret(config.ADMIN_PIN)
+
+    def get_teacher_key_material(self) -> str:
+        if self.teacher_pin_custom and self.teacher_pin_hash:
+            return self.teacher_pin_hash
+        return _legacy_sha256_secret(config.TEACHER_PIN)
 
     def save_settings(self):
         """Okul adı ve özelleştirilmiş PIN özetlerini settings.json içine kalıcı kaydeder (düz metin yazmaz)."""
@@ -319,7 +419,14 @@ class BoardConnectionManager:
         self.school_name_custom = bool(custom)
         self.save_settings()
 
-    async def connect(self, board_id: str, websocket: WebSocket, name: Optional[str] = None, version: Optional[str] = None):
+    async def connect(
+        self,
+        board_id: str,
+        websocket: WebSocket,
+        name: Optional[str] = None,
+        version: Optional[str] = None,
+        client_ip: str = "",
+    ):
         await websocket.accept()
         self.active_connections[board_id] = websocket
         self.board_last_seen[board_id] = time.time()
@@ -327,6 +434,8 @@ class BoardConnectionManager:
         self.board_names[board_id] = name or self.board_names.get(board_id, board_id)
         self.board_versions[board_id] = version or self.board_versions.get(board_id, "")
         self.board_update_msg.pop(board_id, None)
+        if client_ip:
+            self.board_ips[board_id] = client_ip
         logger.info(f"🟢 Tahta bağlandı: [{board_id}] ('{self.board_names[board_id]}') (Toplam bağlı: {len(self.active_connections)})")
 
     def update_name(self, board_id: str, new_name: str):
@@ -345,6 +454,7 @@ class BoardConnectionManager:
                     del self.board_last_seen[board_id]
                 self.board_versions.pop(board_id, None)
                 self.board_update_msg.pop(board_id, None)
+                self.board_ips.pop(board_id, None)
                 logger.info(f"🔴 Tahta ayrıldı ve listeden temizlendi: [{board_id}]")
             else:
                 logger.info(f"ℹ️ [{board_id}] için eski bir soket kapandı, mevcut aktif soket korunuyor.")
@@ -418,6 +528,7 @@ class BoardConnectionManager:
                     del self.board_status[b_id]
                 self.board_versions.pop(b_id, None)
                 self.board_update_msg.pop(b_id, None)
+                self.board_ips.pop(b_id, None)
                 removed += 1
         return removed
 
@@ -503,12 +614,59 @@ def _raise_if_blocked(ip: str, scope: str):
         )
 
 
-def require_teacher_auth(request: Request, pin: str):
+def _sign_teacher_token_payload(payload_str: str) -> str:
+    key = f"{config.SECRET_SALT}:teacher:{manager.get_teacher_key_material()}".encode("utf-8")
+    return hmac.new(key, payload_str.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def create_teacher_session_token(ttl_seconds: int = 86400 * 7) -> str:
+    """Öğretmen paneli için imzalı oturum bileti (varsayılan 7 gün) üretir."""
+    exp_ts = int(time.time()) + ttl_seconds
+    nonce = secrets.token_urlsafe(12)
+    payload_str = f"{exp_ts}.{nonce}"
+    sig = _sign_teacher_token_payload(payload_str)
+    return f"{payload_str}.{sig}"
+
+
+def extract_teacher_token(request: Request) -> str:
+    return (request.headers.get("x-teacher-token") or "").strip()
+
+
+def verify_teacher_session_token(token: str) -> bool:
+    clean = (token or "").strip()
+    if not clean:
+        return False
+    parts = clean.split(".")
+    if len(parts) != 3:
+        return False
+    exp_str, nonce, sig = parts
+    try:
+        exp_ts = int(exp_str)
+    except ValueError:
+        return False
+    if exp_ts < time.time() or not nonce:
+        return False
+    expected_sig = _sign_teacher_token_payload(f"{exp_str}.{nonce}")
+    return hmac.compare_digest(sig, expected_sig)
+
+
+def require_teacher_auth(request: Request, pin: Optional[str] = None):
+    token = extract_teacher_token(request)
+    if token and verify_teacher_session_token(token):
+        return
+
     ip = get_client_ip(request)
     _raise_if_blocked(ip, "teacher")
-    if manager.check_teacher_pin(pin):
+    if pin and manager.check_teacher_pin(pin):
         rate_limiter.record_success(ip, "teacher")
         return
+
+    if token and not pin:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Öğretmen oturumu geçersiz veya süresi dolmuş! Lütfen PIN kodunuzu girin."
+        )
+
     lock_sec = rate_limiter.record_failure(ip, "teacher")
     if lock_sec:
         raise HTTPException(
@@ -519,6 +677,20 @@ def require_teacher_auth(request: Request, pin: str):
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Hatalı Öğretmen PIN Kodu!"
+    )
+
+
+def require_board_read_auth(request: Request):
+    """Tahta listesini okumak için geçerli Öğretmen veya İdare oturumu ister."""
+    admin_tok = extract_admin_token(request)
+    if admin_tok and verify_admin_session_token(admin_tok):
+        return
+    teacher_tok = extract_teacher_token(request)
+    if teacher_tok and verify_teacher_session_token(teacher_tok):
+        return
+    raise HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Tahta listesini görmek için Öğretmen veya İdare girişi gereklidir."
     )
 
 
@@ -553,8 +725,11 @@ def require_admin_auth(request: Request, admin_pin: Optional[str] = None):
 
 
 def require_poweroff_auth(request: Request, pin: Optional[str] = None):
-    token = extract_admin_token(request)
-    if token and verify_admin_session_token(token):
+    admin_tok = extract_admin_token(request)
+    if admin_tok and verify_admin_session_token(admin_tok):
+        return
+    teacher_tok = extract_teacher_token(request)
+    if teacher_tok and verify_teacher_session_token(teacher_tok):
         return
 
     ip = get_client_ip(request)
@@ -583,12 +758,12 @@ def require_poweroff_auth(request: Request, pin: Optional[str] = None):
 # -------------------------------------------------------------
 class UnlockRequest(BaseModel):
     board_id: str
-    pin: str
+    pin: Optional[str] = ""
     qr_token: Optional[str] = None
 
 class LockRequest(BaseModel):
     board_id: str
-    pin: str
+    pin: Optional[str] = ""
 
 class PoweroffRequest(BaseModel):
     board_id: str
@@ -646,6 +821,11 @@ class PinUpdateRequest(BaseModel):
 # -------------------------------------------------------------
 @app.websocket("/ws/board/{board_id}")
 async def websocket_board_endpoint(websocket: WebSocket, board_id: str, name: Optional[str] = None):
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", board_id or ""):
+        logger.warning(f"🚫 Geçersiz tahta kimliği ile WebSocket reddedildi: [{board_id}]")
+        await websocket.close(code=1008, reason="Geçersiz tahta kimliği")
+        return
+
     required_key = getattr(config, "BOARD_API_KEY", "").strip()
     if required_key:
         provided_key = (
@@ -658,11 +838,28 @@ async def websocket_board_endpoint(websocket: WebSocket, board_id: str, name: Op
             await websocket.close(code=1008, reason="Yetkisiz tahta anahtarı")
             return
 
-    query_name = websocket.query_params.get("name")
-    query_version = websocket.query_params.get("version")
-    query_school = (websocket.query_params.get("school_name") or "").strip()
-    initial_name = query_name or name or board_id
-    await manager.connect(board_id, websocket, initial_name, version=query_version)
+    client_ip = get_client_ip(websocket)
+    max_ws = getattr(config, "MAX_WS_CONNECTIONS", 200)
+    max_per_ip = getattr(config, "MAX_WS_PER_IP", 50)
+    if board_id not in manager.active_connections and len(manager.active_connections) >= max_ws:
+        logger.warning(f"🚫 Maksimum WebSocket bağlantı limiti aşıldı ({max_ws}): [{board_id}]")
+        await websocket.close(code=1008, reason="Bağlantı limiti aşıldı")
+        return
+    same_ip_count = sum(
+        1 for b_id, ip_val in manager.board_ips.items()
+        if b_id != board_id and ip_val == client_ip and b_id in manager.active_connections
+    )
+    if same_ip_count >= max_per_ip:
+        logger.warning(f"🚫 IP başına WebSocket limiti aşıldı ({client_ip}): [{board_id}]")
+        await websocket.close(code=1008, reason="Bağlantı limiti aşıldı")
+        return
+
+    raw_q_name = re.sub(r"[\x00-\x1f\x7f]", "", (websocket.query_params.get("name") or "")).strip()[:64]
+    raw_arg_name = re.sub(r"[\x00-\x1f\x7f]", "", (name or "")).strip()[:64]
+    query_version = re.sub(r"[\x00-\x1f\x7f]", "", (websocket.query_params.get("version") or "")).strip()[:32]
+    query_school = re.sub(r"[\x00-\x1f\x7f]", "", (websocket.query_params.get("school_name") or "")).strip()[:140]
+    initial_name = raw_q_name or raw_arg_name or board_id
+    await manager.connect(board_id, websocket, initial_name, version=query_version, client_ip=client_ip)
     try:
         # Sunucu Render vb. yeniden başlatmadan varsayılan kurum adıyla açıldıysa,
         # bağlanan tahtadaki kayıtlı gerçek kurum adını sunucuya otomatik geri yükle
@@ -674,9 +871,10 @@ async def websocket_board_endpoint(websocket: WebSocket, board_id: str, name: Op
             manager.save_school_name(query_school, custom=True)
             logger.info(f"🏫 Kurum adı tahta bildiriminden geri yüklendi: '{query_school}'")
 
+        # Güvenlik: Korumasız WebSocket el sıkışmalarında düz metin öğretmen PIN'i sızdırma
         sync_teacher_pin = (
             config.TEACHER_PIN
-            if (manager.teacher_pin_custom and manager.check_teacher_pin(config.TEACHER_PIN))
+            if (required_key and manager.teacher_pin_custom and manager.check_teacher_pin(config.TEACHER_PIN))
             else ""
         )
 
@@ -704,6 +902,9 @@ async def websocket_board_endpoint(websocket: WebSocket, board_id: str, name: Op
         while True:
             # Tahtadan gelen kalp atışı (heartbeat) ve durum bildirimleri
             data_text = await websocket.receive_text()
+            if len(data_text.encode("utf-8")) > 1_500_000:
+                logger.warning(f"🚫 Aşırı büyük WebSocket mesajı yoksayıldı: [{board_id}]")
+                continue
             try:
                 msg = json.loads(data_text)
                 action = msg.get("action")
@@ -744,8 +945,9 @@ async def websocket_board_endpoint(websocket: WebSocket, board_id: str, name: Op
 # 📱 Mobil REST API Uç Noktaları (Öğretmen ve Müdür Telefonu)
 # -------------------------------------------------------------
 @app.get("/api/boards")
-async def list_boards(online_only: bool = True):
-    """Sadece çevrimiçi olan veya tüm akıllı tahtaları listeler"""
+async def list_boards(request: Request, online_only: bool = True):
+    """Sadece çevrimiçi olan veya tüm akıllı tahtaları listeler (Yetkili Öğretmen / İdare gerektirir)"""
+    require_board_read_auth(request)
     return {
         "success": True,
         "boards": manager.get_online_boards(online_only=online_only)
@@ -763,10 +965,12 @@ async def cleanup_boards(request: Request, req: Optional[BulkActionRequest] = Bo
 
 @app.post("/api/teacher/verify")
 async def verify_teacher_pin(req: TeacherVerifyRequest, request: Request):
-    """Öğretmen PIN doğrulaması (Çevrimdışı TOTP sekmesi erişim kontrolü için)"""
+    """Öğretmen PIN doğrulaması (Tahta listesi & TOTP sekmesi erişim kontrolü için)"""
     require_teacher_auth(request, req.pin)
     return {
         "success": True,
+        "token": create_teacher_session_token(ttl_seconds=86400 * 7),
+        "expires_in": 86400 * 7,
         "message": "Öğretmen doğrulandı."
     }
 
@@ -795,6 +999,7 @@ async def unlock_board(req: UnlockRequest, request: Request):
         manager.board_status[target_id] = "unlocked"
         return {
             "success": True,
+            "teacher_token": create_teacher_session_token(ttl_seconds=86400 * 7),
             "message": f"{board_name} tahtasının kilidi başarıyla açıldı! 🔓"
         }
     else:
@@ -826,6 +1031,7 @@ async def lock_board(req: LockRequest, request: Request):
         manager.board_status[target_id] = "locked"
         return {
             "success": True,
+            "teacher_token": create_teacher_session_token(ttl_seconds=86400 * 7),
             "message": f"{board_name} tahtası kilitlendi! 🔒"
         }
     else:
@@ -1051,12 +1257,12 @@ async def update_security_pins(req: PinUpdateRequest, request: Request):
     if new_teacher and not re.fullmatch(r"\d{4,8}", new_teacher):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="PIN kodu 4 ile 8 hane arasında sadece rakamlardan oluşmalıdır!"
+            detail="Öğretmen PIN kodu 4 ile 8 hane arasında sadece rakamlardan oluşmalıdır!"
         )
-    if new_admin and not re.fullmatch(r"\d{4,8}", new_admin):
+    if new_admin and not re.fullmatch(r"[\x21-\x7e]{4,32}", new_admin):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="PIN kodu 4 ile 8 hane arasında sadece rakamlardan oluşmalıdır!"
+            detail="İdare şifresi 4 ile 32 karakter arasında olmalı ve boşluk içermemelidir!"
         )
 
     teacher_updated = False

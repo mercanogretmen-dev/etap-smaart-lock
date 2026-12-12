@@ -1,12 +1,13 @@
 {
-  "version": "v0.8.0",
+  "version": "v0.9.0",
   "app_name": "Tahta Kilit",
-  "release_date": "2026-11-27",
-  "description": "Kapsamlı Güvenlik Sertleştirme: SHA-256 Şifre Özetleme, Kaba Kuvvet Hız Sınırı, İmzalı İdare Oturum Token'ı, WebSocket Tahta Anahtarı ve TOTP Sekmesi Erişim Koruması.",
+  "release_date": "2026-12-12",
+  "description": "Faz 1 Güvenlik Sertleştirme: Proxy-güvenli IP Rate Limit + Global Hız Sınırı, PBKDF2-HMAC-SHA256 Şifre Özetleme, Alfanümerik İdare Şifresi, Yetkili /api/boards + X-Teacher-Token, DOM XSS & Yerel QR Kütüphanesi, CSP, Swagger Gizleme ve Non-Root Docker.",
   "changelog": [
-    "Sunucudaki settings.json ve tahtadaki config.ini dosyalarında tüm PIN ve yönetici şifreleri düz metin yerine tuzlanmış SHA-256 hash (sha256$...) ile saklanmaya ve sabit zamanlı (hmac.compare_digest) doğrulanmaya başlandı.",
-    "Sunucuya IP bazlı Kaba Kuvvet Koruması (RateLimiter — 5 hatalı denemede 5 dk engel, HTTP 429) eklendi.",
-    "İdare girişi 30 dakikalık imzalı HMAC oturum token'ı (X-Admin-Token) ve /api/admin/logout sunucu taraflı oturum iptaline geçirildi; /api/boards/cleanup yetki koruması altına alındı.",
-    "İsteğe bağlı WebSocket Tahta Kimlik Anahtarı (BOARD_API_KEY / tahta_anahtar), kriptografik dosya indirme kimliği (secrets.token_urlsafe(24)), HTTP güvenlik başlıkları (X-Frame-Options, X-Content-Type-Options) ve Öğretmen TOTP sekmesi erişim kapısı (/api/teacher/verify) eklendi."
+    "PBKDF2-HMAC-SHA256 (200.000 tur + rastgele 16 bayt tuz) şifre özetleme ve 4-32 karakter alfanümerik İdare şifresi desteği eklendi.",
+    "X-Forwarded-For spoofing açığı kapatılarak proxy-güvenli IP tespiti ve dağıtık denemelere karşı global hız sınırı (RateLimiter) devreye alındı.",
+    "GET /api/boards uç noktası Öğretmen (X-Teacher-Token) veya İdare (X-Admin-Token) yetki korumasına alındı; /docs, /redoc ve /openapi.json üretimde kapatıldı.",
+    "İdare panelindeki DOM XSS (inline onclick) riski tamamen temizlendi, harici CDN (unpkg) yerine yerel /vendor/html5-qrcode.min.js ve katı Content-Security-Policy (CSP) eklendi.",
+    "Korumasız WebSocket el sıkışmalarında düz metin öğretmen PIN sızıntısı kesildi; board_id doğrulama, bağlantı sınırları, non-root Docker ve render.yaml gizli temizliği uygulandı."
   ]
 }

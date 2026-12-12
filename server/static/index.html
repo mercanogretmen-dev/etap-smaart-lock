@@ -19,9 +19,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=0.8.0">
-  <!-- HTML5 QR Code Okuyucu Kütüphanesi -->
-  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+  <link rel="stylesheet" href="style.css?v=0.9.0">
+  <!-- Yerel HTML5 QR Code Okuyucu Kütüphanesi (Harici CDN bağımlılığı yok) -->
+  <script src="/vendor/html5-qrcode.min.js"></script>
 </head>
 <body>
   <div class="app-container">
@@ -180,8 +180,8 @@
         <h3>İdare Paneli Girişi</h3>
         <p class="hint">Canlı tahta izleme, toplu yönetim, dosya gönderimi ve şifre ayarlarına erişmek için idare şifresini giriniz.</p>
         <div class="input-group" style="margin-top: 12px;">
-          <label for="adminLoginPin">🔑 İdare Giriş Kodu:</label>
-          <input type="password" id="adminLoginPin" placeholder="İdare PIN Kodunu Giriniz" maxlength="8" inputmode="numeric" onkeydown="if(event.key==='Enter') verifyAdminLogin()">
+          <label for="adminLoginPin">🔑 İdare Giriş Şifresi:</label>
+          <input type="password" id="adminLoginPin" placeholder="İdare Şifresini Giriniz" maxlength="32" onkeydown="if(event.key==='Enter') verifyAdminLogin()">
         </div>
         <div id="adminLoginError" class="admin-login-error hidden"></div>
         <button id="btnAdminLogin" type="button" class="btn btn-primary" onclick="verifyAdminLogin()">
@@ -361,13 +361,13 @@
           </div>
 
           <div class="input-group">
-            <label for="newAdminPin">🔑 Yeni İdare Giriş Kodu:</label>
-            <input type="password" id="newAdminPin" placeholder="Yeni İdare PIN (4-8 rakam)" maxlength="8" inputmode="numeric">
+            <label for="newAdminPin">🔑 Yeni İdare Giriş Şifresi:</label>
+            <input type="password" id="newAdminPin" placeholder="Yeni İdare Şifresi (4-32 karakter)" maxlength="32">
           </div>
 
           <div class="input-group">
-            <label for="confirmAdminPin">🔁 Yeni İdare Giriş Kodu (Tekrar):</label>
-            <input type="password" id="confirmAdminPin" placeholder="Yeni İdare PIN tekrar" maxlength="8" inputmode="numeric">
+            <label for="confirmAdminPin">🔁 Yeni İdare Giriş Şifresi (Tekrar):</label>
+            <input type="password" id="confirmAdminPin" placeholder="Yeni İdare Şifresi tekrar" maxlength="32">
           </div>
 
           <button id="btnUpdatePins" type="button" class="btn btn-primary" onclick="sendPinUpdate()" style="background: linear-gradient(135deg, #6366f1, #4f46e5);">
@@ -381,7 +381,7 @@
     <!-- Geliştirici Alt Bilgi Rozeti -->
     <footer style="display:flex; align-items:center; justify-content:center; gap:8px; padding:12px 16px; margin-top:8px; color:#94a3b8; font-size:0.78rem; border-top:1px solid rgba(56,189,248,0.15);">
       <img src="/icons/mercan_robotik_icon.png" alt="Mercan Robotik" style="width:24px; height:24px; border-radius:6px;">
-      <span>Geliştirici: <strong style="color:#38bdf8;">MERCAN</strong> <strong style="color:#ff5e4d;">ROBOTİK</strong> • 🛡️ ET Güvenliği Aktif • v0.8.0</span>
+      <span>Geliştirici: <strong style="color:#38bdf8;">MERCAN</strong> <strong style="color:#ff5e4d;">ROBOTİK</strong> • 🛡️ ET Güvenliği Aktif • v0.9.0</span>
     </footer>
 
     <!-- Güç Kapatma Onay Modalı -->
@@ -448,6 +448,6 @@
     <div id="toast" class="toast hidden"></div>
   </div>
 
-  <script src="app.js?v=0.8.0"></script>
+  <script src="app.js?v=0.9.0"></script>
 </body>
 </html>
