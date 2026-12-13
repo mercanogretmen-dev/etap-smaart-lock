@@ -44,7 +44,7 @@ from PyQt6.QtWidgets import (
 APP_NAME = "Tahta Kilit"
 APP_SUBTITLE = "Etkileşimli Tahta Kilit Uygulaması"
 DEVELOPER_NAME = "MERCAN ROBOTİK"
-APP_VERSION = "v0.10.0"
+APP_VERSION = "v0.10.1"
 DEFAULT_SCHOOL_NAME = "T.C. MİLLÎ EĞİTİM BAKANLIĞI — ETKİLEŞİMLİ TAHTA SİSTEMİ"
 DEFAULT_TEACHER_PIN = "1234"
 
@@ -618,7 +618,7 @@ def is_trusted_download_url(download_path: str, server_ws_url: str) -> str:
     return ""
 
 
-def generate_totp_code(secret: str, timestamp: float = None, digits: int = 6, period: int = 30) -> str:
+def generate_totp_code(secret: str, timestamp: float = None, digits: int = 4, period: int = 30) -> str:
     """RFC 6238 HMAC-SHA256 standardıyla zaman tabanlı tek kullanımlık PIN üretir."""
     if not secret:
         return ""
@@ -631,7 +631,7 @@ def generate_totp_code(secret: str, timestamp: float = None, digits: int = 6, pe
     return str(code_int % (10 ** digits)).zfill(digits)
 
 
-def verify_totp_code(entered: str, secret: str, timestamp: float = None, window: int = 1, digits: int = 6, period: int = 30) -> bool:
+def verify_totp_code(entered: str, secret: str, timestamp: float = None, window: int = 1, digits: int = 4, period: int = 30) -> bool:
     """Girilen TOTP kodunu ±window periyot toleransıyla sabit zamanlı doğrular."""
     clean = (entered or "").strip()
     if not clean or not secret or not clean.isdigit():

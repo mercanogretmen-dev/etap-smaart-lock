@@ -2,7 +2,7 @@
 
 Bu belge, **ETAP Akıllı Kilit & Mobil Yönetim Sistemi** üzerinde bugüne kadar yapılan (`✅ Yapıldı`) ve önümüzdeki aşamalarda yapılacak (`⬜ Yapılacak`) tüm güvenlik iyileştirmelerini sade ve anlaşılır bir dille özetler.
 
-* **Güncel Sürüm:** `v0.10.0` (Temel katman + Faz 1 + Faz 2 tamamlandı)
+* **Güncel Sürüm:** `v0.10.1` (Temel katman + Faz 1 + Faz 2 tamamlandı)
 * **Otomatik Test Durumu:** `16 / 16` güvenlik ve sistem testi geçiyor (`tests/test_system.py`)
 
 ---
@@ -13,7 +13,7 @@ Bu belge, **ETAP Akıllı Kilit & Mobil Yönetim Sistemi** üzerinde bugüne kad
 | :--- | :---: | :---: | :--- |
 | **Temel Güvenlik Katmanı** | `v0.8.0` | ✅ Yapıldı | Oturum bileti, ilk hız sınırı, şifre özetleme ve acil PIN kapısı |
 | **Faz 1: Sunucu, Web & Altyapı** | `v0.9.0` | ✅ Yapıldı | Sahte IP engeli, PBKDF2 zırhı, gizli `/api/boards`, XSS/CSP ve WebSocket koruması |
-| **Faz 2: Kripto TOTP, QR & Güncelleme** | `v0.10.0` | ✅ Yapıldı | Kırılamaz acil kod, okul içinden imzalı QR, tek tıkla anahtar dağıtımı ve Render'dan mühürlü güncelleme |
+| **Faz 2: Kripto TOTP, QR & Güncelleme** | `v0.10.0` / `v0.10.1` | ✅ Yapıldı | Kırılamaz 4 haneli acil kod, okul içinden imzalı QR, tek tıkla anahtar dağıtımı ve Render'dan mühürlü güncelleme |
 | **Faz 3: Pardus Tahta İçi Zırh** | `v0.11.0` | ⬜ Yapılacak | Tahta içi dosya izinleri, kendini dirilten kilit ve denetim günlüğü |
 | **Operasyonel & Yayın Adımları** | — | ⚙️ Bekliyor | Render şifre ayarları, GitHub'a yükleme ve depoyu Gizli (Private) yapma |
 
@@ -56,7 +56,7 @@ Bu belge, **ETAP Akıllı Kilit & Mobil Yönetim Sistemi** üzerinde bugüne kad
 
 | Durum | Güvenlik Önlemi | Ne İşe Yarar? (Anlaşılır Açıklama) | İlgili Dosya / Alan |
 | :---: | :--- | :--- | :--- |
-| ✅ Yapıldı | **Gizli Anahtarlı Gerçek TOTP (Açık `7919` Formülünü Kaldırma)** | Açık matematik formülü tamamen silindi; banka uygulaması standardında (RFC 6238 HMAC-SHA256) ve yalnızca okula özel gizli tohum (`TOTP_SECRET`) ile üretilen 6 haneli geçici PIN yalnızca doğrulanmış öğretmen telefonuna verilir. | `app.js`, `kilit_ekrani.py`, `server/main.py` |
+| ✅ Yapıldı | **Gizli Anahtarlı Gerçek TOTP (Açık `7919` Formülünü Kaldırma)** | Açık matematik formülü tamamen silindi; banka uygulaması standardında (RFC 6238 HMAC-SHA256) ve yalnızca okula özel gizli tohum (`TOTP_SECRET`) ile üretilen 4 haneli geçici PIN yalnızca doğrulanmış öğretmen telefonuna verilir. | `app.js`, `kilit_ekrani.py`, `server/main.py` |
 | ✅ Yapıldı | **Zaman Damgalı & İmzalı QR Kod Doğrulaması** | Tahtadaki QR kod 45 saniyede bir kriptografik imza üretir ve sunucu bunu doğrular; istenirse Render'dan `REQUIRE_QR_FOR_UNLOCK=true` açılarak okul dışında QR okutmadan kilit açma kapatılabilir. | `kilit_ekrani.py`, `server/main.py`, `app.js` |
 | ✅ Yapıldı | **Tek Tıkla Tahta Anahtarı & TOTP Dağıtımı** | İdare panelindeki yeni kartla sınıfları tek tek gezmeden tüm bağlı tahtalara gizli `tahta_anahtar` ve `totp_secret` kalıcı olarak gönderilip kaydedilir; sonrasında Render'da `BOARD_API_KEY` güvenle açılabilir. | `server/main.py`, `index.html`, `app.js`, `kilit_ekrani.py` |
 | ✅ Yapıldı | **Güncellemelerin GitHub Yerine Render'dan Dağıtılması** | Tahtalar yeni sürümleri artık GitHub yerine doğrudan kendi Render sunucunuzdan (`/api/client/version` & `/api/client/download`) çeker; böylece GitHub deposu güvenle **Private** yapılabilir. | `server/main.py`, `server/releases/`, `kilit_ekrani.py` |

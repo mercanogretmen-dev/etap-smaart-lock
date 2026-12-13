@@ -94,7 +94,7 @@ logger = logging.getLogger("ETAP-Server")
 _enable_docs = getattr(config, "ENABLE_API_DOCS", False)
 app = FastAPI(
     title="ETAP Akıllı Kilit & Mobil Yönetim Sistemi",
-    version="0.10.0",
+    version="0.10.1",
     docs_url="/docs" if _enable_docs else None,
     redoc_url="/redoc" if _enable_docs else None,
     openapi_url="/openapi.json" if _enable_docs else None,
@@ -868,7 +868,7 @@ def get_totp_secret() -> str:
     return hashlib.sha256(f"etap-totp-v2:{config.SECRET_SALT}".encode("utf-8")).hexdigest()[:32]
 
 
-def generate_totp_code(secret: str, timestamp: Optional[float] = None, digits: int = 6, period: int = 30) -> str:
+def generate_totp_code(secret: str, timestamp: Optional[float] = None, digits: int = 4, period: int = 30) -> str:
     """RFC 6238 HMAC-SHA256 standardıyla zaman tabanlı tek kullanımlık PIN üretir."""
     if not secret:
         return ""
@@ -881,7 +881,7 @@ def generate_totp_code(secret: str, timestamp: Optional[float] = None, digits: i
     return str(code_int % (10 ** digits)).zfill(digits)
 
 
-def verify_totp_code(entered: str, secret: str, timestamp: Optional[float] = None, window: int = 1, digits: int = 6, period: int = 30) -> bool:
+def verify_totp_code(entered: str, secret: str, timestamp: Optional[float] = None, window: int = 1, digits: int = 4, period: int = 30) -> bool:
     """Girilen TOTP kodunu ±window periyot toleransıyla sabit zamanlı doğrular."""
     clean = (entered or "").strip()
     if not clean or not secret or not clean.isdigit():

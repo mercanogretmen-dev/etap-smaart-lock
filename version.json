@@ -1,13 +1,10 @@
 {
-  "version": "v0.10.0",
+  "version": "v0.10.1",
   "app_name": "Tahta Kilit",
   "release_date": "2026-12-12",
-  "description": "Faz 2 Güvenlik Sertleştirme: Gizli Tohumlu RFC 6238 HMAC-SHA256 TOTP (6 Hane), İmzalı & Zaman Damgalı QR Doğrulaması, Tek Tıkla Tahta Anahtarı & TOTP Dağıtımı, Render Üzerinden SHA-256/HMAC İmzalı Güncelleme ve Dosya Magic-Byte Sertleştirmesi.",
+  "description": "4 Haneli Kriptografik RFC 6238 HMAC-SHA256 TOTP Güncellemesi (Faz 2 güvenlik mimarisi korunarak tahta giriş hızı artırıldı).",
   "changelog": [
-    "Açık 7919/104729 TOTP formülü tamamen kaldırıldı; okula özel gizli tohumlu (TOTP_SECRET) 6 haneli RFC 6238 HMAC-SHA256 TOTP sistemine geçildi.",
-    "Tahta QR kodlarına zaman damgalı HMAC imza (?t=...&sig=...) eklendi; sunucuda geçerlilik süresi ve isteğe bağlı REQUIRE_QR_FOR_UNLOCK politikası doğrulaması açıldı.",
-    "İdare paneline tek tıkla Tüm Tahtalara Gizli Anahtar (BOARD_API_KEY / tahta_anahtar) & TOTP Dağıtımı (POST /api/bulk/provision-key) eklendi.",
-    "Güncellemeler GitHub yerine doğrudan Render sunucusundan (/api/client/version ve /api/client/download) SHA-256 + HMAC imza doğrulamalı dağıtılmaya geçirildi; güvenli geçici dosya (tempfile) kullanımı eklendi.",
-    ".zip uzantısı dosya gönderme listesinden çıkarıldı, yüklemelere magic-bytes içerik doğrulaması, /api/files/download için BOARD_API_KEY kontrolü ve tahtada kendi sunucu adresi kilidi (is_trusted_download_url) eklendi."
+    "Gizli tohumlu (TOTP_SECRET) RFC 6238 HMAC-SHA256 çevrimdışı geçici PIN kodu tahtada hızlı giriş için 6 haneden 4 haneye çekildi.",
+    "Mobil PIN ekranı, sunucu doğrulaması ve tahta istemcisi 4 haneli kriptografik TOTP ile tam senkronize edildi."
   ]
 }

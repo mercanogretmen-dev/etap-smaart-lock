@@ -2090,7 +2090,7 @@ function escapeHtml(str) {
 }
 
 // -------------------------------------------------------------
-// 🔢 Çevrimdışı RFC 6238 HMAC-SHA256 TOTP (Gizli Tohumlu 6 Haneli PIN)
+// 🔢 Çevrimdışı RFC 6238 HMAC-SHA256 TOTP (Gizli Tohumlu 4 Haneli PIN)
 // -------------------------------------------------------------
 const _SHA256_K = new Uint32Array([
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -2168,8 +2168,8 @@ function _hmacSha256Bytes(keyBytes, msgBytes) {
   return _sha256Bytes(oPad);
 }
 
-function computeTotpCode(secret, nowSec, digits = 6, period = 30) {
-  if (!secret) return "------";
+function computeTotpCode(secret, nowSec, digits = 4, period = 30) {
+  if (!secret) return "----";
   const counter = Math.floor(nowSec / period);
   const msg = new Uint8Array(8);
   const view = new DataView(msg.buffer);
@@ -2199,7 +2199,7 @@ function updateTotpCode() {
   const remainingSec = period - (now % period);
 
   const activeSecret = totpSecret || localStorage.getItem("etap_totp_secret") || "";
-  const pinCode = activeSecret ? computeTotpCode(activeSecret, now, 6, period) : "------";
+  const pinCode = activeSecret ? computeTotpCode(activeSecret, now, 4, period) : "----";
 
   const codeEl = document.getElementById("totpCode");
   const barEl = document.getElementById("totpBar");

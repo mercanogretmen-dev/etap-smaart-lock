@@ -66,7 +66,7 @@ class TestEtapSmartLockSystem(unittest.TestCase):
         self.assertIn("offlineTotpContent", res_index.text)
         self.assertIn("provisionBoardKey", res_index.text)
         self.assertIn("btnProvisionKey", res_index.text)
-        self.assertIn("v0.10.0", res_index.text)
+        self.assertIn("v0.10.1", res_index.text)
         self.assertEqual(res_index.headers.get("X-Content-Type-Options"), "nosniff")
         self.assertEqual(res_index.headers.get("X-Frame-Options"), "DENY")
         self.assertIn("default-src 'self'", res_index.headers.get("Content-Security-Policy", ""))
@@ -288,7 +288,7 @@ class TestEtapSmartLockSystem(unittest.TestCase):
     # 4. Çevrimdışı RFC 6238 HMAC-SHA256 TOTP Senkronizasyon Testi
     # -------------------------------------------------------------------------
     def test_04_totp_offline_algorithm_sync(self):
-        """Sunucu ile tahta Python istemcisinin gizli tohumlu RFC 6238 HMAC-SHA256 TOTP kodunu birebir ürettiğini doğrular."""
+        """Sunucu ile tahta Python istemcisinin gizli tohumlu 4 haneli RFC 6238 HMAC-SHA256 TOTP kodunu birebir ürettiğini doğrular."""
         import importlib.util
         from server.main import generate_totp_code as srv_totp, verify_totp_code as srv_verify
 
@@ -313,7 +313,7 @@ class TestEtapSmartLockSystem(unittest.TestCase):
         for ts in test_timestamps:
             s_code = srv_totp(secret, timestamp=ts)
             c_code = mod_kilit.generate_totp_code(secret, timestamp=ts)
-            self.assertEqual(len(c_code), 6, f"TOTP 6 haneli olmalı: {c_code}")
+            self.assertEqual(len(c_code), 4, f"TOTP 4 haneli olmalı: {c_code}")
             self.assertTrue(c_code.isdigit())
             self.assertEqual(s_code, c_code, f"Sunucu ve tahta TOTP eşleşmedi! ts: {ts}")
             self.assertTrue(mod_kilit.verify_totp_code(s_code, secret, timestamp=ts))
@@ -716,18 +716,18 @@ class TestEtapSmartLockSystem(unittest.TestCase):
                 finally:
                     manager.send_to_board = orig_send
 
-        # 3. version.json ve istemci APP_VERSION uyumu (v0.10.0)
+        # 3. version.json ve istemci APP_VERSION uyumu (v0.10.1)
         with open(os.path.join(PROJECT_ROOT, "version.json"), "r", encoding="utf-8") as vf:
             ver_json = _json.load(vf)
-        self.assertEqual(ver_json.get("version"), "v0.10.0")
+        self.assertEqual(ver_json.get("version"), "v0.10.1")
 
         spec = importlib.util.spec_from_file_location(
-            "kilit_ekrani_v010",
+            "kilit_ekrani_v0101",
             os.path.join(PROJECT_ROOT, "client-tahta", "kilit_ekrani.py")
         )
         mod_kilit = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod_kilit)
-        self.assertEqual(mod_kilit.APP_VERSION, "v0.10.0")
+        self.assertEqual(mod_kilit.APP_VERSION, "v0.10.1")
         self.assertEqual(ver_json.get("version"), mod_kilit.APP_VERSION)
 
     # -------------------------------------------------------------------------
@@ -807,12 +807,12 @@ class TestEtapSmartLockSystem(unittest.TestCase):
 
         # 5. İstemci yardımcıları doğrulaması
         spec = importlib.util.spec_from_file_location(
-            "kilit_ekrani_v010_file",
+            "kilit_ekrani_v0101_file",
             os.path.join(PROJECT_ROOT, "client-tahta", "kilit_ekrani.py")
         )
         mod_kilit = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod_kilit)
-        self.assertEqual(mod_kilit.APP_VERSION, "v0.10.0")
+        self.assertEqual(mod_kilit.APP_VERSION, "v0.10.1")
         self.assertEqual(
             mod_kilit.derive_http_base_url("wss://etap-smaart-lock.onrender.com/ws/board/"),
             "https://etap-smaart-lock.onrender.com"
@@ -1481,7 +1481,7 @@ class TestEtapSmartLockSystem(unittest.TestCase):
                 )
                 self.assertEqual(res_cver.status_code, 200)
                 ver_info = res_cver.json()
-                self.assertEqual(ver_info["version"], "v0.10.0")
+                self.assertEqual(ver_info["version"], "v0.10.1")
 
                 res_cdl = self.client.get(
                     ver_info["download_path"],
