@@ -66,7 +66,7 @@ class TestEtapSmartLockSystem(unittest.TestCase):
         self.assertIn("offlineTotpContent", res_index.text)
         self.assertIn("provisionBoardKey", res_index.text)
         self.assertIn("btnProvisionKey", res_index.text)
-        self.assertIn("v0.10.1", res_index.text)
+        self.assertIn("v0.10.2", res_index.text)
         self.assertEqual(res_index.headers.get("X-Content-Type-Options"), "nosniff")
         self.assertEqual(res_index.headers.get("X-Frame-Options"), "DENY")
         self.assertIn("default-src 'self'", res_index.headers.get("Content-Security-Policy", ""))
@@ -716,18 +716,18 @@ class TestEtapSmartLockSystem(unittest.TestCase):
                 finally:
                     manager.send_to_board = orig_send
 
-        # 3. version.json ve istemci APP_VERSION uyumu (v0.10.1)
+        # 3. version.json ve istemci APP_VERSION uyumu (v0.10.2)
         with open(os.path.join(PROJECT_ROOT, "version.json"), "r", encoding="utf-8") as vf:
             ver_json = _json.load(vf)
-        self.assertEqual(ver_json.get("version"), "v0.10.1")
+        self.assertEqual(ver_json.get("version"), "v0.10.2")
 
         spec = importlib.util.spec_from_file_location(
-            "kilit_ekrani_v0101",
+            "kilit_ekrani_v0102",
             os.path.join(PROJECT_ROOT, "client-tahta", "kilit_ekrani.py")
         )
         mod_kilit = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod_kilit)
-        self.assertEqual(mod_kilit.APP_VERSION, "v0.10.1")
+        self.assertEqual(mod_kilit.APP_VERSION, "v0.10.2")
         self.assertEqual(ver_json.get("version"), mod_kilit.APP_VERSION)
 
     # -------------------------------------------------------------------------
@@ -807,12 +807,12 @@ class TestEtapSmartLockSystem(unittest.TestCase):
 
         # 5. İstemci yardımcıları doğrulaması
         spec = importlib.util.spec_from_file_location(
-            "kilit_ekrani_v0101_file",
+            "kilit_ekrani_v0102_file",
             os.path.join(PROJECT_ROOT, "client-tahta", "kilit_ekrani.py")
         )
         mod_kilit = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod_kilit)
-        self.assertEqual(mod_kilit.APP_VERSION, "v0.10.1")
+        self.assertEqual(mod_kilit.APP_VERSION, "v0.10.2")
         self.assertEqual(
             mod_kilit.derive_http_base_url("wss://etap-smaart-lock.onrender.com/ws/board/"),
             "https://etap-smaart-lock.onrender.com"
@@ -1481,7 +1481,7 @@ class TestEtapSmartLockSystem(unittest.TestCase):
                 )
                 self.assertEqual(res_cver.status_code, 200)
                 ver_info = res_cver.json()
-                self.assertEqual(ver_info["version"], "v0.10.1")
+                self.assertEqual(ver_info["version"], "v0.10.2")
 
                 res_cdl = self.client.get(
                     ver_info["download_path"],
@@ -1509,6 +1509,14 @@ class TestEtapSmartLockSystem(unittest.TestCase):
             )
             self.assertEqual(mod_kilit.is_trusted_download_url("https://evil.example/api/files/download/abc", ws_srv), "")
             self.assertEqual(mod_kilit.is_trusted_download_url("https://evil.example/zararli.exe", ws_srv), "")
+
+            # 7. v0.10.2 Regresyon: Sabit '1234' tahta PIN ekranında ASLA açmamalı (TOTP yokken dahi)
+            admin_hash = mod_kilit.hash_local_secret("admin123")
+            self.assertFalse(mod_kilit.check_lockscreen_pin("1234", "", admin_hash))
+            self.assertFalse(mod_kilit.check_lockscreen_pin("1234", totp_sec, admin_hash))
+            valid_totp = mod_kilit.generate_totp_code(totp_sec, timestamp=1730910000)
+            self.assertTrue(mod_kilit.check_lockscreen_pin(valid_totp, totp_sec, admin_hash, timestamp=1730910000))
+            self.assertTrue(mod_kilit.check_lockscreen_pin("admin123", "", admin_hash))
         finally:
             config.BOARD_API_KEY = orig_board_key
             config.REQUIRE_QR_FOR_UNLOCK = orig_require_qr

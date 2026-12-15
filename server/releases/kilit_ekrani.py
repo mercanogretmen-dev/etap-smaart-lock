@@ -44,7 +44,7 @@ from PyQt6.QtWidgets import (
 APP_NAME = "Tahta Kilit"
 APP_SUBTITLE = "Etkileşimli Tahta Kilit Uygulaması"
 DEVELOPER_NAME = "MERCAN ROBOTİK"
-APP_VERSION = "v0.10.1"
+APP_VERSION = "v0.10.2"
 DEFAULT_SCHOOL_NAME = "T.C. MİLLÎ EĞİTİM BAKANLIĞI — ETKİLEŞİMLİ TAHTA SİSTEMİ"
 DEFAULT_TEACHER_PIN = "1234"
 
@@ -647,6 +647,18 @@ def verify_totp_code(entered: str, secret: str, timestamp: float = None, window:
 def sign_qr_timestamp(board_id: str, ts: int, secret: str) -> str:
     """Tahta QR kodu için zaman damgalı HMAC-SHA256 imza üretir."""
     return hmac.new(secret.encode("utf-8"), f"qr:{board_id}:{ts}".encode("utf-8"), hashlib.sha256).hexdigest()[:16]
+
+
+def check_lockscreen_pin(entered_pin: str, totp_secret: str, yonetici_sifre: str, timestamp: float = None) -> bool:
+    """Tahta dokunmatik PIN ekranı doğrulaması: yalnızca gizli TOTP kodu veya yerel yönetici şifresi kabul edilir (sabit 1234 / ogretmen_pin asla açmaz)."""
+    clean = (entered_pin or "").strip()
+    if not clean:
+        return False
+    if totp_secret and verify_totp_code(clean, totp_secret, timestamp=timestamp):
+        return True
+    if verify_local_secret(clean, yonetici_sifre):
+        return True
+    return False
 
 
 def get_user_desktop_dir() -> str:
@@ -3885,15 +3897,9 @@ class LockScreenWindow(QMainWindow):
         if time.time() < self.lockout_until:
             return
 
-        # Güvenlik Koruması: Açık 7919 formülü ve sabit '1234' kaldırıldı!
-        # Gizli anahtarlı RFC 6238 TOTP veya yetkili şifresi açar.
-        is_valid = False
-        if self.totp_secret:
-            is_valid = verify_totp_code(self.entered_pin, self.totp_secret)
-        else:
-            is_valid = verify_local_secret(self.entered_pin, self.ogretmen_pin)
-
-        if is_valid or verify_local_secret(self.entered_pin, self.yonetici_sifre):
+        # Güvenlik Koruması: Sabit '1234' ve ogretmen_pin geri dönüşü tamamen kaldırıldı!
+        # Yalnızca gizli anahtarlı RFC 6238 TOTP kodu veya yerel yönetici şifresi açar.
+        if check_lockscreen_pin(self.entered_pin, self.totp_secret, self.yonetici_sifre):
             self.failed_pin_attempts = 0
             self.lockout_until = 0.0
             self.clear_pin()
