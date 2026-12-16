@@ -2,8 +2,8 @@
 
 Bu belge, **ETAP Akıllı Kilit & Mobil Yönetim Sistemi** üzerinde bugüne kadar yapılan (`✅ Yapıldı`) ve önümüzdeki aşamalarda yapılacak (`⬜ Yapılacak`) tüm güvenlik iyileştirmelerini sade ve anlaşılır bir dille özetler.
 
-* **Güncel Sürüm:** `v0.10.3` (Temel katman + Faz 1 + Faz 2 tamamlandı)
-* **Otomatik Test Durumu:** `16 / 16` güvenlik ve sistem testi geçiyor (`tests/test_system.py`)
+* **Güncel Sürüm:** `v0.11.0` (Temel katman + Faz 1 + Faz 2 + Faz 3 tamamlandı)
+* **Otomatik Test Durumu:** `17 / 17` güvenlik ve sistem testi geçiyor (`tests/test_system.py`)
 
 ---
 
@@ -14,7 +14,7 @@ Bu belge, **ETAP Akıllı Kilit & Mobil Yönetim Sistemi** üzerinde bugüne kad
 | **Temel Güvenlik Katmanı** | `v0.8.0` | ✅ Yapıldı | Oturum bileti, ilk hız sınırı, şifre özetleme ve acil PIN kapısı |
 | **Faz 1: Sunucu, Web & Altyapı** | `v0.9.0` | ✅ Yapıldı | Sahte IP engeli, PBKDF2 zırhı, gizli `/api/boards`, XSS/CSP ve WebSocket koruması |
 | **Faz 2: Kripto TOTP, QR & Güncelleme** | `v0.10.0` – `v0.10.3` | ✅ Yapıldı | Kırılamaz 4 haneli acil kod (`1234` geri dönüşü kapalı), okul içinden imzalı QR, tek tıkla anahtar dağıtımı/eşitleme ve Render'dan mühürlü güncelleme |
-| **Faz 3: Pardus Tahta İçi Zırh** | `v0.11.0` | ⬜ Yapılacak | Tahta içi dosya izinleri, kendini dirilten kilit ve denetim günlüğü |
+| **Faz 3: Pardus Tahta İçi Zırh** | `v0.11.0` | ✅ Yapıldı | Tahta içi dosya izinleri, yerel yönetici kilidi, kendini dirilten watchdog ve denetim günlüğü |
 | **Operasyonel & Yayın Adımları** | — | ⚙️ Bekliyor | Render şifre ayarları, GitHub'a yükleme ve depoyu Gizli (Private) yapma |
 
 ---
@@ -68,15 +68,15 @@ Bu belge, **ETAP Akıllı Kilit & Mobil Yönetim Sistemi** üzerinde bugüne kad
 
 ---
 
-## 🔜 4. Faz 3: Pardus Tahta İçi Fiziksel Kilit & Sistem Zırhı (Yapılacak)
+## ✅ 4. Faz 3: Pardus Tahta İçi Fiziksel Kilit & Sistem Zırhı (`v0.11.0` — Tamamlandı)
 
 | Durum | Güvenlik Önlemi | Ne İşe Yarar? (Anlaşılır Açıklama) | İlgili Dosya / Alan |
 | :---: | :--- | :--- | :--- |
-| ⬜ Yapılacak | **`chmod 777` / `666` Dosya İzni Açığını Kapatma** | Tahta açıkken standart kullanıcının (öğrencinin) program dosyalarını ve şifre ayar dosyasını düzenlemesini, silmesini veya `sudo` güncellemesine zararlı komut sızdırmasını engeller; dosyalar yalnızca sistem yöneticisine (`root`) kilitlenir. | `kur_pardus.sh`, `build_deb_package.py`, `kilit_ekrani.py` |
-| ⬜ Yapılacak | **Yerel Yönetici Ekranlarına Deneme Kilidi** | Tahta üzerindeki Ayarlar ve `Ctrl+Shift+Q` (Çıkış) şifre pencerelerine de tıpkı ana kilit ekranı gibi 3 ve 5 hatalı denemede geçici bekleme kilidi eklenecek. | `client-tahta/kilit_ekrani.py` |
-| ⬜ Yapılacak | **Kendini Dirilten Kilit (`systemd` Watchdog)** | Biri görev yöneticisinden veya terminalden kilit programını zorla kapatsa (`pkill`) bile, Pardus sistem gözcüsü uygulamayı saniyeler içinde otomatik yeniden başlatacak. | `kur_pardus.sh`, `build_deb_package.py` |
-| ⬜ Yapılacak | **Klavye Konsol Kaçışını Engelleme (`DontVTSwitch`) & Güvenli Komutlar** | `Ctrl+Alt+F1..F6` tuşlarıyla siyah Linux komut ekranına geçerek kilidi aşma yolu kapatılacak; Python içindeki ham kabuk komutları (`os.system`) güvenli çağrılara dönüştürülecek. | `kur_pardus.sh`, `kilit_ekrani.py` |
-| ⬜ Yapılacak | **Güvenlik Olay Günlüğü (Audit Log)** | Hatalı şifre denemeleri, 429 engelleri, yetkisiz tahta bağlantı girişimleri ve şifre değişiklikleri tarih-saat ve gerçek IP ile düzenli kayıt altına alınacak. | `server/main.py` |
+| ✅ Yapıldı | **`chmod 777` / `666` Dosya İzni Açığını Kapatma** | Tahta açıkken standart kullanıcının (öğrencinin) `/opt/etap-smartlock` ve `/etc/etap-smartlock/config.ini` dosyalarını düzenlemesini, silmesini veya `sudo` güncellemesine komut sızdırmasını engeller; dosyalar yalnızca `root`'a kilitlenir (`755/644` ve `640/600`). | `kur_pardus.sh`, `build_deb_package.py`, `kilit_ekrani.py` |
+| ✅ Yapıldı | **Yerel Yönetici Ekranlarına Deneme Kilidi (`LocalLockoutGuard`)** | Tahta üzerindeki Ayarlar ve `Ctrl+Shift+Q` (Çıkış) şifre pencerelerine de tıpkı ana kilit ekranı gibi 3 hatalı denemede 30 sn, 5 hatalı denemede 3 dk geçici bekleme kilidi eklendi. | `client-tahta/kilit_ekrani.py` |
+| ✅ Yapıldı | **Kendini Dirilten Kilit (`systemd` Watchdog)** | Biri görev yöneticisinden veya terminalden kilit programını zorla kapatsa (`pkill`) bile, Pardus sistem gözcüsü (`tahta-kilit.service`, `Restart=always`) uygulamayı 2 saniye içinde otomatik yeniden başlatır. | `kur_pardus.sh`, `build_deb_package.py` |
+| ✅ Yapıldı | **Klavye Konsol Kaçışını Engelleme (`DontVTSwitch`) & Güvenli Komutlar** | Xorg `DontVTSwitch` yapılandırmasıyla `Ctrl+Alt+F1..F6` siyah komut ekranına geçerek kilidi aşma yolu kapatıldı; `kilit_ekrani.py` içindeki tüm `os.system` çağrıları güvenli `subprocess` çağrılarına dönüştürüldü. | `kur_pardus.sh`, `build_deb_package.py`, `kilit_ekrani.py` |
+| ✅ Yapıldı | **Güvenlik Olay Günlüğü (`SecurityAuditLogger`)** | Hatalı şifre denemeleri, `429` engelleri, yetkisiz WebSocket redleri, kilit açma/kapama ve şifre değişiklikleri tarih-saat ve gerçek IP ile `audit.log` ve `GET /api/admin/audit-logs` üzerinde kayıt altına alınır. | `server/main.py` |
 
 ---
 

@@ -1,12 +1,14 @@
 {
-  "version": "v0.10.3",
+  "version": "v0.11.0",
   "app_name": "Tahta Kilit",
   "release_date": "2026-12-16",
-  "description": "Tahta Anahtarı Yönetimi Kolaylaştırıldı: İdare paneline Render anahtar durum rozeti, 📋 Kopyala ve tek tıkla Mevcut Anahtarı Eşitle butonu; tahta Ayarlar ekranına ise 🔑 Tahta Anahtarı kutusu eklendi.",
+  "description": "Faz 3 Güvenlik Sertleştirme: Pardus Dosya İzni Kilidi (chmod 777/666 kaldırıldı), Yerel Yönetici Ekranlarına Kaba Kuvvet Engeli, Kendini Dirilten systemd Watchdog, DontVTSwitch, Güvenli subprocess ve Güvenlik Olay Günlüğü (Audit Log).",
   "changelog": [
-    "İdare panelindeki Tahta Anahtarı & TOTP Dağıtımı kartına GET /api/settings/board-key-status durum rozeti, 📋 Kopyala butonu ve mevcut Render BOARD_API_KEY anahtarını yeni tahtalara tek tıkla eşitleme butonu eklendi.",
-    "Tahtadaki ⚙️ Ayarlar penceresine doğrudan 🔑 Tahta Anahtarı kutusu eklendi (sonradan eklenen veya tamirden dönen tahtalara terminale girmeden anahtar girilebilir)."
+    "kur_pardus.sh, build_deb_package.py ve save_config() içinde chmod 777/666 kaldırıldı; /opt/etap-smartlock ve /etc/etap-smartlock/config.ini yalnızca root tarafından yazılabilir hale getirildi (640/600).",
+    "Tahtadaki Ayarlar ve Ctrl+Shift+Q yönetici doğrulama pencerelerine LocalLockoutGuard (3 hata: 30 sn, 5 hata: 180 sn) kaba kuvvet koruması eklendi.",
+    "Pardus kurulumuna kendini dirilten systemd kullanıcı servisi (Restart=always, RestartSec=2) ve Xorg DontVTSwitch konsol kaçış koruması eklendi; kilit_ekrani.py içindeki os.system çağrıları güvenli subprocess çağrılarına geçirildi.",
+    "Sunucuya yapılandırılmış SecurityAuditLogger (audit.log) ve yetkili GET /api/admin/audit-logs uç noktası eklendi."
   ],
-  "sha256": "5dc6cd51a81b7910975d200694ba0a67f6548a13ec965eabaabe3fa18a6b22f6",
-  "size_bytes": 200361
+  "sha256": "6b8208063cfd6f5978bd98f71111df0906a52cbae627c8a27864adadf90669ab",
+  "size_bytes": 204090
 }

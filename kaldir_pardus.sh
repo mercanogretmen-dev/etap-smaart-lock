@@ -23,8 +23,11 @@ pkill -9 -f kilit_ekrani.py 2>/dev/null || true
 pkill -9 -f tahta-kilit 2>/dev/null || true
 sleep 1
 
-# 2. Otomatik başlatma (Autostart) kayıtlarını sil
+# 2. Otomatik başlatma (Autostart), systemd watchdog ve Xorg kayıtlarını sil
 echo "🚫 2/6: Açılışta otomatik başlama kayıtları siliniyor..."
+systemctl --global disable tahta-kilit.service 2>/dev/null || true
+rm -f /etc/systemd/user/tahta-kilit.service
+rm -f /etc/X11/xorg.conf.d/99-etap-no-vtswitch.conf
 rm -f /etc/xdg/autostart/tahta-kilit.desktop
 rm -f /etc/xdg/autostart/etap-smartlock.desktop
 rm -f /home/*/.config/autostart/tahta-kilit.desktop 2>/dev/null || true
@@ -47,6 +50,8 @@ echo "🧹 4/6: Sistem komutları (/usr/local/bin) temizleniyor..."
 rm -f /usr/local/bin/tahta-kilit
 rm -f /usr/local/bin/tahta-kilit-guncelle
 rm -f /usr/local/bin/tahta-kilit-kaldir
+rm -f /usr/local/bin/tahta-kilit-self-update
+rm -f /etc/sudoers.d/tahta-kilit
 
 # 5. Program dosyalarını sil (/opt)
 echo "📁 5/6: Kurulum dizini siliniyor (/opt/etap-smartlock)..."

@@ -65,20 +65,24 @@ cp -rf "$CLIENT_DIR/assets"/* "$INSTALL_DIR/assets/" 2>/dev/null || true
 echo "🔒 3/5: Kaynak kod güvenliği yapılandırılıyor (Öğrencilerin değiştirmesi engelleniyor)..."
 python3 -m compileall -q "$INSTALL_DIR" || true
 
-# Program dosyaları ve güncellemeler için tam erişim verilir (uygulama içi tek tıkla güncelleme için)
+# Program dosyaları ve betikler yalnızca root tarafından değiştirilebilir (chmod 777 kapalı)
 chown -R root:root "$INSTALL_DIR"
-chmod -R 777 "$INSTALL_DIR"
+chmod 755 "$INSTALL_DIR" "$INSTALL_DIR/assets"
+chmod 644 "$INSTALL_DIR"/config.ini.default "$INSTALL_DIR"/assets/* 2>/dev/null || true
+chmod 755 "$INSTALL_DIR"/kilit_ekrani.py "$INSTALL_DIR"/*.sh 2>/dev/null || true
 
-# 2.2 Kalıcı ve ortak ayar dizini oluştur (/etc/etap-smartlock)
+# 2.2 Kalıcı ve ortak ayar dizini oluştur (/etc/etap-smartlock — yalnızca root yazabilir)
 mkdir -p "$SYS_CONF_DIR"
-chmod 777 "$SYS_CONF_DIR"
+chown root:root "$SYS_CONF_DIR"
+chmod 755 "$SYS_CONF_DIR"
 if [ ! -f "$SYS_CONF_DIR/config.ini" ] && [ -f "$CLIENT_DIR/config.ini" ]; then
     cp "$CLIENT_DIR/config.ini" "$SYS_CONF_DIR/config.ini"
 fi
 if [ -f "$SYS_CONF_DIR/config.ini" ]; then
     sed -i 's/^cihaz_id = etap-57435795.*/cihaz_id = /g' "$SYS_CONF_DIR/config.ini" 2>/dev/null || true
 fi
-chmod 666 "$SYS_CONF_DIR"/config.ini 2>/dev/null || true
+chown root:root "$SYS_CONF_DIR"/config.ini 2>/dev/null || true
+chmod 640 "$SYS_CONF_DIR"/config.ini 2>/dev/null || true
 
 # 3. Sistem Komutları Oluştur (/usr/local/bin)
 cat << 'EOF' > /usr/local/bin/tahta-kilit
@@ -98,6 +102,19 @@ cat << 'EOF' > /usr/local/bin/tahta-kilit-kaldir
 exec bash /opt/etap-smartlock/kaldir_pardus.sh "$@"
 EOF
 chmod 755 /usr/local/bin/tahta-kilit-kaldir
+
+# 3.1 Uzaktan İmzalı Güncelleme Yardımcısı (root korumalı + sudoers izni)
+if [ -f "$CLIENT_DIR/tahta-kilit-self-update" ]; then
+    cp -f "$CLIENT_DIR/tahta-kilit-self-update" /usr/local/bin/tahta-kilit-self-update
+    chown root:root /usr/local/bin/tahta-kilit-self-update
+    chmod 755 /usr/local/bin/tahta-kilit-self-update
+    mkdir -p /etc/sudoers.d
+    cat << 'EOF' > /etc/sudoers.d/tahta-kilit
+ALL ALL=(root) NOPASSWD: /usr/local/bin/tahta-kilit-self-update
+EOF
+    chown root:root /etc/sudoers.d/tahta-kilit
+    chmod 440 /etc/sudoers.d/tahta-kilit
+fi
 
 # 4. Otomatik Başlatma (Autostart) ve Başlat Menüsü (.desktop)
 echo "⚙️ 4/5: Başlat menüsü ve otomatik açılış yapılandırılıyor..."
@@ -146,6 +163,35 @@ Terminal=false
 Categories=Utility;System;
 EOF
 chmod 644 /usr/share/applications/tahta-kilit.desktop
+
+# 4.1 Kendini Dirilten Kilit (systemd user watchdog — görev kapatılırsa 2 sn içinde yeniden başlar)
+mkdir -p /etc/systemd/user
+cat << 'EOF' > /etc/systemd/user/tahta-kilit.service
+[Unit]
+Description=Tahta Kilit Kiosk Watchdog (Mercan Robotik)
+After=graphical-session.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/etap-smartlock
+ExecStart=/usr/bin/python3 /opt/etap-smartlock/kilit_ekrani.py
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target
+EOF
+chmod 644 /etc/systemd/user/tahta-kilit.service
+systemctl --global enable tahta-kilit.service 2>/dev/null || true
+
+# 4.2 Xorg Ctrl+Alt+F1..F6 Sanal Konsol Kaçış Koruması (DontVTSwitch)
+mkdir -p /etc/X11/xorg.conf.d
+cat << 'EOF' > /etc/X11/xorg.conf.d/99-etap-no-vtswitch.conf
+Section "ServerFlags"
+    Option "DontVTSwitch" "true"
+EndSection
+EOF
+chmod 644 /etc/X11/xorg.conf.d/99-etap-no-vtswitch.conf
 
 # 5. Ev Dizinini Temizleme (Kaynak klasörün Ev Dizini'nde görünmesini gizleme)
 echo "🧹 5/5: Ev dizini temizleniyor..."

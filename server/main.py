@@ -9,7 +9,7 @@ import secrets
 import sys
 import time
 import uuid
-from collections import defaultdict
+from collections import defaultdict, deque
 from urllib.parse import urlparse
 from typing import Dict, List, Optional
 from fastapi import Body, FastAPI, Request, WebSocket, WebSocketDisconnect, HTTPException, status, UploadFile, File, Form
@@ -25,6 +25,7 @@ if CURRENT_DIR not in sys.path:
 DATA_DIR = os.path.join(CURRENT_DIR, "data")
 os.makedirs(DATA_DIR, exist_ok=True)
 SETTINGS_FILE = os.path.join(DATA_DIR, "settings.json")
+AUDIT_LOG_FILE = os.path.join(DATA_DIR, "audit.log")
 UPLOAD_DIR = os.path.join(DATA_DIR, "uploads")
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 RELEASES_DIR = os.path.join(CURRENT_DIR, "releases")
@@ -94,7 +95,7 @@ logger = logging.getLogger("ETAP-Server")
 _enable_docs = getattr(config, "ENABLE_API_DOCS", False)
 app = FastAPI(
     title="ETAP Akıllı Kilit & Mobil Yönetim Sistemi",
-    version="0.10.3",
+    version="0.11.0",
     docs_url="/docs" if _enable_docs else None,
     redoc_url="/redoc" if _enable_docs else None,
     openapi_url="/openapi.json" if _enable_docs else None,
@@ -274,6 +275,41 @@ class RateLimiter:
 
 rate_limiter = RateLimiter()
 revoked_admin_tokens: Dict[str, float] = {}
+
+
+class SecurityAuditLogger:
+    """Güvenlik olaylarını bellekte (son 250 kayıt) ve audit.log dosyasında saklar."""
+    def __init__(self, log_path: str, maxlen: int = 250):
+        self.log_path = log_path
+        self.events = deque(maxlen=maxlen)
+
+    def record(self, event: str, ip: str = "-", detail: str = "", level: str = "INFO"):
+        entry = {
+            "ts": int(time.time()),
+            "iso": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime()),
+            "level": level,
+            "event": event,
+            "ip": ip or "-",
+            "detail": detail,
+        }
+        self.events.append(entry)
+        log_msg = f"[AUDIT] {event} | ip={entry['ip']} | {detail}"
+        if level == "WARNING":
+            logger.warning(log_msg)
+        else:
+            logger.info(log_msg)
+        try:
+            with open(self.log_path, "a", encoding="utf-8") as af:
+                af.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        except Exception:
+            pass
+
+    def recent(self, limit: int = 50) -> List[dict]:
+        lim = max(1, min(250, int(limit)))
+        return list(reversed(list(self.events)))[:lim]
+
+
+audit_logger = SecurityAuditLogger(AUDIT_LOG_FILE)
 
 
 def get_client_ip(request: Request) -> str:
@@ -703,11 +739,13 @@ def require_teacher_auth(request: Request, pin: Optional[str] = None):
 
     lock_sec = rate_limiter.record_failure(ip, "teacher")
     if lock_sec:
+        audit_logger.record("rate_limit_blocked", ip, "scope=teacher", level="WARNING")
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Çok fazla hatalı öğretmen PIN denemesi! 5 dakika geçici engel uygulandı.",
             headers={"Retry-After": str(lock_sec)},
         )
+    audit_logger.record("auth_teacher_fail", ip, "Hatalı Öğretmen PIN denemesi", level="WARNING")
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Hatalı Öğretmen PIN Kodu!"
@@ -747,11 +785,13 @@ def require_admin_auth(request: Request, admin_pin: Optional[str] = None):
 
     lock_sec = rate_limiter.record_failure(ip, "admin")
     if lock_sec:
+        audit_logger.record("rate_limit_blocked", ip, "scope=admin", level="WARNING")
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Çok fazla hatalı İdare PIN denemesi! 5 dakika geçici engel uygulandı.",
             headers={"Retry-After": str(lock_sec)},
         )
+    audit_logger.record("auth_admin_fail", ip, "Yetkisiz İdare isteği", level="WARNING")
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Hatalı Müdür/İdare Giriş Kodu!"
@@ -949,7 +989,9 @@ def _require_board_key_http(request: Request):
 # -------------------------------------------------------------
 @app.websocket("/ws/board/{board_id}")
 async def websocket_board_endpoint(websocket: WebSocket, board_id: str, name: Optional[str] = None):
+    client_ip = get_client_ip(websocket)
     if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", board_id or ""):
+        audit_logger.record("ws_rejected", client_ip, f"Geçersiz board_id: {board_id}", level="WARNING")
         logger.warning(f"🚫 Geçersiz tahta kimliği ile WebSocket reddedildi: [{board_id}]")
         await websocket.close(code=1008, reason="Geçersiz tahta kimliği")
         return
@@ -962,11 +1004,10 @@ async def websocket_board_endpoint(websocket: WebSocket, board_id: str, name: Op
             or ""
         ).strip()
         if not provided_key or not hmac.compare_digest(provided_key, required_key):
+            audit_logger.record("ws_rejected", client_ip, f"Yetkisiz tahta anahtarı: {board_id}", level="WARNING")
             logger.warning(f"🚫 Yetkisiz WebSocket tahta bağlantı denemesi reddedildi: [{board_id}]")
             await websocket.close(code=1008, reason="Yetkisiz tahta anahtarı")
             return
-
-    client_ip = get_client_ip(websocket)
     max_ws = getattr(config, "MAX_WS_CONNECTIONS", 200)
     max_per_ip = getattr(config, "MAX_WS_PER_IP", 50)
     if board_id not in manager.active_connections and len(manager.active_connections) >= max_ws:
@@ -1141,6 +1182,7 @@ async def unlock_board(req: UnlockRequest, request: Request):
 
     if sent:
         manager.board_status[target_id] = "unlocked"
+        audit_logger.record("board_unlock", get_client_ip(request), f"board={target_id} ({board_name})")
         return {
             "success": True,
             "teacher_token": create_teacher_session_token(ttl_seconds=86400 * 7),
@@ -1174,6 +1216,7 @@ async def lock_board(req: LockRequest, request: Request):
 
     if sent:
         manager.board_status[target_id] = "locked"
+        audit_logger.record("board_lock", get_client_ip(request), f"board={target_id} ({board_name})")
         return {
             "success": True,
             "teacher_token": create_teacher_session_token(ttl_seconds=86400 * 7),
@@ -1356,16 +1399,19 @@ async def verify_admin_login(req: AdminVerifyRequest, request: Request):
     if not manager.check_admin_pin(req.admin_pin):
         lock_sec = rate_limiter.record_failure(ip, "admin")
         if lock_sec:
+            audit_logger.record("rate_limit_blocked", ip, "scope=admin_login", level="WARNING")
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 detail="Çok fazla hatalı İdare PIN denemesi! 5 dakika geçici engel uygulandı.",
                 headers={"Retry-After": str(lock_sec)},
             )
+        audit_logger.record("auth_admin_fail", ip, "Hatalı İdare giriş denemesi", level="WARNING")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Hatalı Müdür/İdare Giriş Kodu!"
         )
     rate_limiter.record_success(ip, "admin")
+    audit_logger.record("auth_admin_success", ip, "İdare girişi başarılı")
     return {
         "success": True,
         "token": create_admin_session_token(ttl_seconds=1800),
@@ -1383,6 +1429,16 @@ async def logout_admin_session(request: Request):
     return {
         "success": True,
         "message": "İdare oturumu güvenli şekilde sonlandırıldı."
+    }
+
+
+@app.get("/api/admin/audit-logs")
+async def get_admin_audit_logs(request: Request, limit: int = 50):
+    """Son güvenlik denetim olaylarını döndürür (Yalnızca İdare yetkisi)."""
+    require_admin_auth(request)
+    return {
+        "success": True,
+        "logs": audit_logger.recent(limit=limit),
     }
 
 
@@ -1433,6 +1489,11 @@ async def update_security_pins(req: PinUpdateRequest, request: Request):
         admin_updated = True
 
     manager.save_settings()
+    audit_logger.record(
+        "pins_updated",
+        get_client_ip(request),
+        f"teacher_updated={teacher_updated}, admin_updated={admin_updated}",
+    )
 
     msg_parts = []
     if teacher_updated:

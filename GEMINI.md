@@ -51,6 +51,11 @@ Pardus ETAP yüklü akıllı tahtalar için geliştirilen hibrit kilit, uzaktan 
    * **Tek Tıkla Tahta Anahtarı Dağıtımı:** İdare panelindeki **Tahta Anahtarı & TOTP Dağıtımı** kartı (`POST /api/bulk/provision-key`) tüm bağlı tahtalara `tahta_anahtar` ve `totp_secret` yazar; ardından Render `BOARD_API_KEY` aktifleştirilebilir.
    * **Render Üzerinden İmzalı Güncelleme & Dosya Kilidi:** `/api/client/version` ve `/api/client/download` ile SHA-256 + HMAC imzalı dağıtım (`server/releases/`), güvenli `tempfile`, `.zip` kaldırma, `validate_file_magic_bytes`, `/api/files/download` için `BOARD_API_KEY` kontrolü ve tahtada `is_trusted_download_url()` eklendi.
 
+14. **Faz 3 Güvenlik Sertleştirme (`v0.11.0`):**
+   * **Pardus İzin Kilidi & Watchdog:** `chmod 777/666` kaldırıldı (`/opt/etap-smartlock` root-only, `config.ini` `640/600`); `systemd` kullanıcı servisi (`Restart=always, RestartSec=2`) ve Xorg `DontVTSwitch` eklendi.
+   * **Yerel Brute-Force Kilidi & Güvenli Alt Süreçler:** `LocalLockoutGuard` (3 hata: 30 sn, 5 hata: 180 sn) Ayarlar & `Ctrl+Shift+Q` yönetici ekranlarına eklendi; `os.system` çağrıları `subprocess` ile değiştirildi.
+   * **Güvenlik Olay Günlüğü:** `SecurityAuditLogger` (`server/data/audit.log`) ve `GET /api/admin/audit-logs` eklendi.
+
 ## 📂 Dosya Yapısı
 * `server/`: FastAPI + WebSockets sunucusu (`main.py`, `config.py`, `data/settings.json`), `Dockerfile` ve `static/` altında mobil telefon arayüzü (PWA/QR okuyucu, `manifest.json`, `sw.js`, mobil ikonlar).
 * `client-tahta/`: PyQt6 tam ekran kiosk kilit ekranı (`kilit_ekrani.py`), varsayılan şablon ayarları (`config.ini` — boş `cihaz_id`), Pardus kurulum betiği (`kur_pardus.sh`) ve görseller (`assets/`).
@@ -62,8 +67,9 @@ Pardus ETAP yüklü akıllı tahtalar için geliştirilen hibrit kilit, uzaktan 
 * `MEB_VE_RENDER_NOTLARI.md`: Render 15 dk uyku/kota optimizasyonu (cron-job.org) ve MEB Fatih ağı SSL/filtre rehberi.
 
 ## 🏷️ Versiyon Takibi, Sürümleme Kuralı & Kararlı Sürümler (Git)
-* **Sürümleme Kuralı (`0.x` Serisi):** Kullanıcı açıkça tam kararlı `v1.0.0` sürümüne geçilmesini isteyene kadar tüm özellik sürümleri **`0.x` geliştirme/ön-yayın serisinde** artırılarak ilerler (`v0.4.0` -> `v0.5.0` -> `v0.6.0` -> `v0.7.0` -> `v0.8.0` -> `v0.9.0` -> `v0.10.0` -> `v0.10.1` -> `v0.10.2` -> `v0.10.3`).
-* **`v0.10.3` (Güncel Geliştirme Sürümü):** İdare paneline `GET /api/settings/board-key-status` durum rozeti, `📋 Kopyala` ve mevcut `BOARD_API_KEY` eşitleme butonu; tahta `SettingsOverlayWidget` içine `🔑 Tahta Anahtarı` kutusu eklendi.
+* **Sürümleme Kuralı (`0.x` Serisi):** Kullanıcı açıkça tam kararlı `v1.0.0` sürümüne geçilmesini isteyene kadar tüm özellik sürümleri **`0.x` geliştirme/ön-yayın serisinde** artırılarak ilerler (`v0.4.0` -> `v0.5.0` -> `v0.6.0` -> `v0.7.0` -> `v0.8.0` -> `v0.9.0` -> `v0.10.0` -> `v0.10.1` -> `v0.10.2` -> `v0.10.3` -> `v0.11.0`).
+* **`v0.11.0` (Güncel Geliştirme Sürümü):** Faz 3 Güvenlik Sertleştirme (`chmod 777/666` kaldırma, `LocalLockoutGuard` yerel yönetici brute-force kilidi, `systemd` watchdog, Xorg `DontVTSwitch`, `os.system` -> `subprocess` temizliği, `SecurityAuditLogger` & `GET /api/admin/audit-logs`), `tahta-kilit_0.11.0_all.deb` paketi ve 17/17 geçen test paketi.
+* **`v0.10.3` (Önceki Geliştirme Sürümü — Etiket / Tag) — Commit `5427165`:** İdare paneline `GET /api/settings/board-key-status` durum rozeti, `📋 Kopyala` ve mevcut `BOARD_API_KEY` eşitleme butonu; tahta `SettingsOverlayWidget` içine `🔑 Tahta Anahtarı` kutusu eklendi.
 * **`v0.10.2` (Önceki Geliştirme Sürümü — Etiket / Tag) — Commit `4f1c50b`:** `kilit_ekrani.py` `verify_pin()` içindeki `ogretmen_pin` (`1234`) geri dönüşü kaldırılarak `check_lockscreen_pin()` yalnızca RFC 6238 TOTP veya yerel yönetici şifresini kabul edecek şekilde sertleştirildi; `tahta-kilit_0.10.2_all.deb` ve `server/releases/` senkronize edildi.
 * **`v0.10.1` (Önceki Geliştirme Sürümü — Etiket / Tag) — Commit `346f462`:** RFC 6238 HMAC-SHA256 TOTP hızlı tahta girişi için 4 haneye düşürüldü; `tahta-kilit_0.10.1_all.deb` ve `server/releases/` senkronize edildi; 16/16 test geçiyor.
 * **`v0.10.0` (Önceki Geliştirme Sürümü — Etiket / Tag) — Commit `4bf1708`:** Faz 2 Güvenlik Sertleştirme (RFC 6238 gizli tohumlu TOTP, zaman damgalı imzalı QR + `REQUIRE_QR_FOR_UNLOCK`, `POST /api/bulk/provision-key` tek tıkla tahta anahtarı dağıtımı, Render `/api/client/version` & `/api/client/download` SHA-256 + HMAC imzalı güncelleme, `.zip` kaldırma + magic-bytes + `is_trusted_download_url`), `tahta-kilit_0.10.0_all.deb` paketi ve 16/16 geçen test paketi.

@@ -68,7 +68,7 @@ class TestEtapSmartLockSystem(unittest.TestCase):
         self.assertIn("btnProvisionKey", res_index.text)
         self.assertIn("btnSyncExistingKey", res_index.text)
         self.assertIn("boardKeyStatusBadge", res_index.text)
-        self.assertIn("v0.10.3", res_index.text)
+        self.assertIn("v0.11.0", res_index.text)
         self.assertEqual(res_index.headers.get("X-Content-Type-Options"), "nosniff")
         self.assertEqual(res_index.headers.get("X-Frame-Options"), "DENY")
         self.assertIn("default-src 'self'", res_index.headers.get("Content-Security-Policy", ""))
@@ -718,18 +718,18 @@ class TestEtapSmartLockSystem(unittest.TestCase):
                 finally:
                     manager.send_to_board = orig_send
 
-        # 3. version.json ve istemci APP_VERSION uyumu (v0.10.3)
+        # 3. version.json ve istemci APP_VERSION uyumu (v0.11.0)
         with open(os.path.join(PROJECT_ROOT, "version.json"), "r", encoding="utf-8") as vf:
             ver_json = _json.load(vf)
-        self.assertEqual(ver_json.get("version"), "v0.10.3")
+        self.assertEqual(ver_json.get("version"), "v0.11.0")
 
         spec = importlib.util.spec_from_file_location(
-            "kilit_ekrani_v0103",
+            "kilit_ekrani_v011",
             os.path.join(PROJECT_ROOT, "client-tahta", "kilit_ekrani.py")
         )
         mod_kilit = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod_kilit)
-        self.assertEqual(mod_kilit.APP_VERSION, "v0.10.3")
+        self.assertEqual(mod_kilit.APP_VERSION, "v0.11.0")
         self.assertEqual(ver_json.get("version"), mod_kilit.APP_VERSION)
 
     # -------------------------------------------------------------------------
@@ -809,12 +809,12 @@ class TestEtapSmartLockSystem(unittest.TestCase):
 
         # 5. İstemci yardımcıları doğrulaması
         spec = importlib.util.spec_from_file_location(
-            "kilit_ekrani_v0103_file",
+            "kilit_ekrani_v011_file",
             os.path.join(PROJECT_ROOT, "client-tahta", "kilit_ekrani.py")
         )
         mod_kilit = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod_kilit)
-        self.assertEqual(mod_kilit.APP_VERSION, "v0.10.3")
+        self.assertEqual(mod_kilit.APP_VERSION, "v0.11.0")
         self.assertEqual(
             mod_kilit.derive_http_base_url("wss://etap-smaart-lock.onrender.com/ws/board/"),
             "https://etap-smaart-lock.onrender.com"
@@ -1488,7 +1488,7 @@ class TestEtapSmartLockSystem(unittest.TestCase):
                 )
                 self.assertEqual(res_cver.status_code, 200)
                 ver_info = res_cver.json()
-                self.assertEqual(ver_info["version"], "v0.10.3")
+                self.assertEqual(ver_info["version"], "v0.11.0")
 
                 res_cdl = self.client.get(
                     ver_info["download_path"],
@@ -1553,6 +1553,67 @@ class TestEtapSmartLockSystem(unittest.TestCase):
                     except Exception:
                         pass
             rate_limiter.reset()
+
+    # -------------------------------------------------------------------------
+    # 17. Faz 3 Pardus İzin Kilidi, Watchdog, Yerel Brute-Force & Audit Log Testi (v0.11.0)
+    # -------------------------------------------------------------------------
+    def test_17_phase3_security_hardening_v0110(self):
+        """LocalLockoutGuard, os.system temizliği, Pardus chmod/systemd/DontVTSwitch ve Audit Log API'sini doğrular."""
+        import importlib.util
+        from server.main import audit_logger
+
+        spec = importlib.util.spec_from_file_location(
+            "kilit_ekrani_v011_p3",
+            os.path.join(PROJECT_ROOT, "client-tahta", "kilit_ekrani.py")
+        )
+        mod_kilit = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod_kilit)
+
+        # 1. Yerel Yönetici Ekranları Kaba Kuvvet Koruması (LocalLockoutGuard)
+        guard = mod_kilit.LocalLockoutGuard()
+        t0 = 1700000000.0
+        self.assertEqual(guard.record_failure(now=t0), 0)
+        self.assertEqual(guard.record_failure(now=t0 + 1), 0)
+        self.assertEqual(guard.record_failure(now=t0 + 2), 30)
+        self.assertTrue(guard.is_locked(now=t0 + 10))
+        self.assertFalse(guard.is_locked(now=t0 + 33))
+        self.assertEqual(guard.record_failure(now=t0 + 34), 30)
+        self.assertEqual(guard.record_failure(now=t0 + 35), 180)
+        self.assertTrue(guard.is_locked(now=t0 + 100))
+        guard.record_success()
+        self.assertFalse(guard.is_locked(now=t0 + 100))
+
+        # 2. kilit_ekrani.py içinde os.system() kalmamalı ve save_config 0o600 kullanmalı
+        with open(os.path.join(PROJECT_ROOT, "client-tahta", "kilit_ekrani.py"), "r", encoding="utf-8") as kf:
+            client_src = kf.read()
+        self.assertNotIn("os.system(", client_src)
+        self.assertIn("os.chmod(p, 0o600)", client_src)
+        self.assertIn("LocalLockoutGuard", client_src)
+
+        # 3. kur_pardus.sh ve build_deb_package.py içinde chmod 777/666 olmamalı; systemd & DontVTSwitch olmalı
+        for rel_path in ("client-tahta/kur_pardus.sh", "build_deb_package.py"):
+            with open(os.path.join(PROJECT_ROOT, rel_path), "r", encoding="utf-8") as f:
+                txt = f.read()
+            self.assertNotIn("chmod -R 777", txt, f"{rel_path} içinde chmod -R 777 kalmamalı")
+            self.assertNotIn("chmod 666", txt, f"{rel_path} içinde chmod 666 kalmamalı")
+            self.assertIn("chmod 640", txt)
+            self.assertIn("Restart=always", txt)
+            self.assertIn("DontVTSwitch", txt)
+
+        # 4. Sunucu Audit Log API yetkisi ve olay kaydı
+        self.assertEqual(self.client.get("/api/admin/audit-logs").status_code, 401)
+        self.client.post("/api/admin/verify", json={"admin_pin": "yanlis-sifre"})
+        a_tok = self.client.post("/api/admin/verify", json={"admin_pin": config.ADMIN_PIN}).json()["token"]
+
+        res_logs = self.client.get("/api/admin/audit-logs?limit=20", headers={"X-Admin-Token": a_tok})
+        self.assertEqual(res_logs.status_code, 200)
+        logs = res_logs.json().get("logs", [])
+        self.assertTrue(len(logs) >= 2)
+        event_names = [item["event"] for item in logs]
+        self.assertIn("auth_admin_fail", event_names)
+        self.assertIn("auth_admin_success", event_names)
+        self.assertTrue(len(audit_logger.recent(5)) >= 2)
+        rate_limiter.reset()
 
 
 if __name__ == "__main__":

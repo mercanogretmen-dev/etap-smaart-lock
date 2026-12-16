@@ -12,7 +12,7 @@ import tarfile
 import tempfile
 import shutil
 
-VERSION = "0.10.3"
+VERSION = "0.11.0"
 PACKAGE_NAME = "tahta-kilit"
 DEB_FILENAME = f"{PACKAGE_NAME}_{VERSION}_all.deb"
 
@@ -74,10 +74,12 @@ Description: Etkileşimli Tahta Kilit ve Mobil Yönetim Sistemi
     postinst_content = """#!/usr/bin/env bash
 set -e
 
-# Python baytkodu derle (.pyc) ve yetkileri kısıtla
+# Python baytkodu derle (.pyc) ve yetkileri yalnızca root yazacak şekilde kısıtla
 python3 -m compileall -q /opt/etap-smartlock 2>/dev/null || true
 chown -R root:root /opt/etap-smartlock 2>/dev/null || true
-chmod -R 777 /opt/etap-smartlock 2>/dev/null || true
+chmod 755 /opt/etap-smartlock /opt/etap-smartlock/assets 2>/dev/null || true
+chmod 644 /opt/etap-smartlock/config.ini.default /opt/etap-smartlock/assets/* 2>/dev/null || true
+chmod 755 /opt/etap-smartlock/kilit_ekrani.py /opt/etap-smartlock/*.sh 2>/dev/null || true
 
 # Eski çakışan autostart ve oturum kalıntılarını temizle
 rm -f /etc/xdg/autostart/etap-smartlock.desktop 2>/dev/null || true
@@ -85,20 +87,30 @@ rm -f /home/*/.config/autostart/etap-smartlock.desktop 2>/dev/null || true
 rm -rf /home/*/.cache/sessions/* 2>/dev/null || true
 rm -f /tmp/tahta_kilit_*.lock /tmp/tahta_kilit*.lock 2>/dev/null || true
 
-# Kalıcı ayar dosyası oluştur veya eski çakışan ID'yi temizle
+# Kalıcı ayar dosyası oluştur veya eski çakışan ID'yi temizle (640 root korumalı)
 mkdir -p /etc/etap-smartlock
+chown root:root /etc/etap-smartlock 2>/dev/null || true
+chmod 755 /etc/etap-smartlock 2>/dev/null || true
 if [ ! -f /etc/etap-smartlock/config.ini ] && [ -f /opt/etap-smartlock/config.ini.default ]; then
     cp /opt/etap-smartlock/config.ini.default /etc/etap-smartlock/config.ini
 fi
 if [ -f /etc/etap-smartlock/config.ini ]; then
     sed -i 's/^cihaz_id = etap-57435795.*/cihaz_id = /g' /etc/etap-smartlock/config.ini 2>/dev/null || true
-    chmod 666 /etc/etap-smartlock/config.ini 2>/dev/null || true
+    chown root:root /etc/etap-smartlock/config.ini 2>/dev/null || true
+    chmod 640 /etc/etap-smartlock/config.ini 2>/dev/null || true
 fi
 
-# Çalıştırılabilir sistem komutları
+# Kendini dirilten systemd kullanıcı servisini etkinleştir
+systemctl --global enable tahta-kilit.service 2>/dev/null || true
+
+# Çalıştırılabilir sistem komutları ve imzalı uzaktan güncelleme sudoers izni
 chmod 755 /usr/local/bin/tahta-kilit 2>/dev/null || true
 chmod 755 /usr/local/bin/tahta-kilit-guncelle 2>/dev/null || true
 chmod 755 /usr/local/bin/tahta-kilit-kaldir 2>/dev/null || true
+chmod 755 /usr/local/bin/tahta-kilit-self-update 2>/dev/null || true
+chown root:root /usr/local/bin/tahta-kilit-self-update 2>/dev/null || true
+chown root:root /etc/sudoers.d/tahta-kilit 2>/dev/null || true
+chmod 440 /etc/sudoers.d/tahta-kilit 2>/dev/null || true
 
 echo "✅ Tahta Kilit başarıyla sisteme kuruldu!"
 exit 0
@@ -128,6 +140,12 @@ exit 0
         guncelle_sh = f.read().replace(b"\r\n", b"\n")
     with open(os.path.join(BASE_DIR, "kaldir_pardus.sh"), "rb") as f:
         kaldir_sh = f.read().replace(b"\r\n", b"\n")
+    with open(os.path.join(CLIENT_DIR, "tahta-kilit-self-update"), "rb") as f:
+        self_update_py = f.read().replace(b"\r\n", b"\n")
+
+    sudoers_tahta_kilit = (
+        "ALL ALL=(root) NOPASSWD: /usr/local/bin/tahta-kilit-self-update\n"
+    ).encode("utf-8")
 
     desktop_autostart = """[Desktop Entry]
 Type=Application
@@ -166,6 +184,26 @@ exec bash /opt/etap-smartlock/guncelle.sh "$@"
 exec bash /opt/etap-smartlock/kaldir_pardus.sh "$@"
 """.replace("\r\n", "\n").encode("utf-8")
 
+    systemd_user_service = """[Unit]
+Description=Tahta Kilit Kiosk Watchdog (Mercan Robotik)
+After=graphical-session.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/etap-smartlock
+ExecStart=/usr/bin/python3 /opt/etap-smartlock/kilit_ekrani.py
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target
+""".replace("\r\n", "\n").encode("utf-8")
+
+    xorg_no_vtswitch = """Section "ServerFlags"
+    Option "DontVTSwitch" "true"
+EndSection
+""".replace("\r\n", "\n").encode("utf-8")
+
     data_files = {
         "./": (b"", 0o755, True),
         "./opt/": (b"", 0o755, True),
@@ -179,6 +217,14 @@ exec bash /opt/etap-smartlock/kaldir_pardus.sh "$@"
         "./etc/xdg/": (b"", 0o755, True),
         "./etc/xdg/autostart/": (b"", 0o755, True),
         "./etc/xdg/autostart/tahta-kilit.desktop": (desktop_autostart, 0o644, False),
+        "./etc/systemd/": (b"", 0o755, True),
+        "./etc/systemd/user/": (b"", 0o755, True),
+        "./etc/systemd/user/tahta-kilit.service": (systemd_user_service, 0o644, False),
+        "./etc/X11/": (b"", 0o755, True),
+        "./etc/X11/xorg.conf.d/": (b"", 0o755, True),
+        "./etc/X11/xorg.conf.d/99-etap-no-vtswitch.conf": (xorg_no_vtswitch, 0o644, False),
+        "./etc/sudoers.d/": (b"", 0o755, True),
+        "./etc/sudoers.d/tahta-kilit": (sudoers_tahta_kilit, 0o440, False),
         "./usr/": (b"", 0o755, True),
         "./usr/share/": (b"", 0o755, True),
         "./usr/share/applications/": (b"", 0o755, True),
@@ -188,6 +234,7 @@ exec bash /opt/etap-smartlock/kaldir_pardus.sh "$@"
         "./usr/local/bin/tahta-kilit": (bin_tahta_kilit, 0o755, False),
         "./usr/local/bin/tahta-kilit-guncelle": (bin_tahta_guncelle, 0o755, False),
         "./usr/local/bin/tahta-kilit-kaldir": (bin_tahta_kaldir, 0o755, False),
+        "./usr/local/bin/tahta-kilit-self-update": (self_update_py, 0o755, False),
     }
 
     # Assets klasöründeki tüm dosyaları ekle

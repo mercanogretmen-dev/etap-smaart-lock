@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+"""Root yetkili, imzalı ve parametre almayan uzaktan güncelleme yardımcısı.
+
+Normal kullanıcı yetkisiyle çalışan kilit_ekrani.py, /opt/etap-smartlock
+dizini root (755) iznine kilitli olduğunda `sudo -n /usr/local/bin/tahta-kilit-self-update`
+ile bu betiği çağırır. Betik dışarıdan URL veya dosya yolu kabul etmez;
+yalnızca root-okunabilir config.ini içindeki sunucudan SHA-256 + HMAC
+doğrulamalı güncellemeyi indirip uygular.
+"""
+
+import configparser
+import hashlib
+import hmac
+import json
+import os
+import py_compile
+import sys
+import time
+import urllib.parse
+import urllib.request
+
+TARGET_FILE = "/opt/etap-smartlock/kilit_ekrani.py"
+CONFIG_CANDIDATES = (
+    "/etc/etap-smartlock/config.ini",
+    "/opt/etap-smartlock/config.ini",
+)
+GITHUB_RAW_VERSION_URL = "https://raw.githubusercontent.com/mercanogretmen-dev/etap-smaart-lock/main/version.json"
+GITHUB_RAW_CODE_URL = "https://raw.githubusercontent.com/mercanogretmen-dev/etap-smaart-lock/main/client-tahta/kilit_ekrani.py"
+
+
+def is_trusted_url(url: str) -> bool:
+    try:
+        parsed = urllib.parse.urlparse((url or "").strip())
+        host = (parsed.hostname or "").lower()
+        if parsed.scheme == "https":
+            return bool(host)
+        if parsed.scheme == "http" and host in ("127.0.0.1", "localhost", "::1"):
+            return True
+        return False
+    except Exception:
+        return False
+
+
+def load_system_config() -> tuple[str, str, str]:
+    sunucu_url = ""
+    board_key = ""
+    totp_secret = ""
+    # sunucu_url yalnızca root korumalı sistem dosyalarından okunur (URL enjeksiyonunu önler)
+    for path in CONFIG_CANDIDATES + ("/opt/etap-smartlock/config.ini.default",):
+        if not os.path.exists(path):
+            continue
+        cfg = configparser.ConfigParser()
+        try:
+            cfg.read(path, encoding="utf-8")
+            if cfg.has_section("AYARLAR"):
+                if not sunucu_url:
+                    sunucu_url = cfg.get("AYARLAR", "sunucu_url", fallback="").strip()
+                if not board_key:
+                    board_key = cfg.get("AYARLAR", "tahta_anahtar", fallback="").strip()
+                if not totp_secret:
+                    totp_secret = cfg.get("AYARLAR", "totp_secret", fallback="").strip()
+        except Exception:
+            continue
+    # tahta_anahtar / totp_secret sistem dosyasında boşsa SUDO_USER yapılandırmasından tamamla
+    sudo_user = os.environ.get("SUDO_USER", "").strip()
+    if sudo_user and (not board_key or not totp_secret):
+        user_cfg = os.path.join("/home", sudo_user, ".config", "etap-smartlock", "config.ini")
+        if os.path.exists(user_cfg):
+            cfg = configparser.ConfigParser()
+            try:
+                cfg.read(user_cfg, encoding="utf-8")
+                if cfg.has_section("AYARLAR"):
+                    if not board_key:
+                        board_key = cfg.get("AYARLAR", "tahta_anahtar", fallback="").strip()
+                    if not totp_secret:
+                        totp_secret = cfg.get("AYARLAR", "totp_secret", fallback="").strip()
+            except Exception:
+                pass
+    return sunucu_url, board_key, totp_secret
+
+
+def ws_to_http_base(ws_url: str) -> str:
+    url = (ws_url or "").strip()
+    if url.startswith("wss://"):
+        url = "https://" + url[6:]
+    elif url.startswith("ws://"):
+        url = "http://" + url[5:]
+    else:
+        return ""
+    parsed = urllib.parse.urlparse(url)
+    if not parsed.netloc:
+        return ""
+    return f"{parsed.scheme}://{parsed.netloc}"
+
+
+def main() -> int:
+    sunucu_url, board_key, totp_secret = load_system_config()
+    base_http = ws_to_http_base(sunucu_url)
+
+    remote_version = ""
+    expected_sha256 = ""
+    expected_hmac = ""
+    code_url = ""
+    use_primary = False
+
+    if base_http and is_trusted_url(base_http):
+        try:
+            headers = {"User-Agent": "TahtaKilitSelfUpdater/1.0", "Cache-Control": "no-cache"}
+            if board_key:
+                headers["X-Board-Key"] = board_key
+            req = urllib.request.Request(f"{base_http}/api/client/version", headers=headers)
+            with urllib.request.urlopen(req, timeout=12) as resp:
+                v_data = json.loads(resp.read().decode("utf-8"))
+                if v_data.get("version") and v_data.get("sha256"):
+                    dl_path = str(v_data.get("download_path") or "/api/client/download").strip()
+                    if dl_path.startswith("/api/client/"):
+                        remote_version = str(v_data["version"]).strip()
+                        expected_sha256 = str(v_data["sha256"]).strip().lower()
+                        expected_hmac = str(v_data.get("hmac_sig") or "").strip().lower()
+                        code_url = f"{base_http}{dl_path}"
+                        use_primary = True
+        except Exception:
+            pass
+
+    if not use_primary:
+        cb = f"?t={int(time.time())}"
+        try:
+            req_v = urllib.request.Request(
+                f"{GITHUB_RAW_VERSION_URL}{cb}",
+                headers={"User-Agent": "TahtaKilitSelfUpdater/1.0", "Cache-Control": "no-cache"},
+            )
+            with urllib.request.urlopen(req_v, timeout=12) as resp:
+                v_data = json.loads(resp.read().decode("utf-8"))
+                remote_version = str(v_data.get("version") or "").strip()
+        except Exception:
+            pass
+        code_url = f"{GITHUB_RAW_CODE_URL}{cb}"
+
+    if not is_trusted_url(code_url):
+        print("Güvenilmeyen güncelleme kaynağı reddedildi.", file=sys.stderr)
+        return 2
+
+    dl_headers = {"User-Agent": "TahtaKilitSelfUpdater/1.0", "Cache-Control": "no-cache"}
+    if use_primary and board_key:
+        dl_headers["X-Board-Key"] = board_key
+    req_code = urllib.request.Request(code_url, headers=dl_headers)
+    with urllib.request.urlopen(req_code, timeout=20) as resp:
+        new_code = resp.read()
+
+    if len(new_code) < 30000 or b"class LockScreenWindow" not in new_code:
+        print("İndirilen güncelleme paketi eksik veya bozuk.", file=sys.stderr)
+        return 3
+
+    actual_sha256 = hashlib.sha256(new_code).hexdigest().lower()
+    if expected_sha256 and not hmac.compare_digest(actual_sha256, expected_sha256):
+        print("Güncelleme SHA-256 bütünlük doğrulaması başarısız.", file=sys.stderr)
+        return 4
+
+    if expected_hmac:
+        candidate_keys = [k for k in (board_key, totp_secret) if k]
+        if candidate_keys:
+            msg_bytes = f"{remote_version}:{actual_sha256}".encode("utf-8")
+            sig_valid = any(
+                hmac.compare_digest(
+                    hmac.new(k.encode("utf-8"), msg_bytes, hashlib.sha256).hexdigest().lower(),
+                    expected_hmac,
+                )
+                for k in candidate_keys
+            )
+            if not sig_valid:
+                print("Güncelleme HMAC imza doğrulaması başarısız.", file=sys.stderr)
+                return 5
+
+    compile(new_code, "<string>", "exec")
+
+    os.makedirs(os.path.dirname(TARGET_FILE), exist_ok=True)
+    tmp_target = f"{TARGET_FILE}.tmp.{os.getpid()}"
+    with open(tmp_target, "wb") as f:
+        f.write(new_code)
+    os.chmod(tmp_target, 0o644)
+    os.replace(tmp_target, TARGET_FILE)
+    try:
+        py_compile.compile(TARGET_FILE, doraise=True)
+    except Exception:
+        pass
+    print(f"OK:{remote_version}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

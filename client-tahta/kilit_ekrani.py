@@ -44,7 +44,7 @@ from PyQt6.QtWidgets import (
 APP_NAME = "Tahta Kilit"
 APP_SUBTITLE = "Etkileşimli Tahta Kilit Uygulaması"
 DEVELOPER_NAME = "MERCAN ROBOTİK"
-APP_VERSION = "v0.10.3"
+APP_VERSION = "v0.11.0"
 DEFAULT_SCHOOL_NAME = "T.C. MİLLÎ EĞİTİM BAKANLIĞI — ETKİLEŞİMLİ TAHTA SİSTEMİ"
 DEFAULT_TEACHER_PIN = "1234"
 
@@ -84,6 +84,37 @@ def get_asset_path(filename: str) -> str:
         if c and os.path.exists(c):
             return c
     return os.path.join(BASE_DIR, "assets", filename)
+
+
+class LocalLockoutGuard:
+    """Yerel yönetici doğrulama ekranları için kaba kuvvet deneme sınırı uygular (3 hata: 30 sn, 5 hata: 180 sn)."""
+    def __init__(self):
+        self.failed_attempts = 0
+        self.lockout_until = 0.0
+
+    def remaining_seconds(self, now: float = None) -> int:
+        curr = time.time() if now is None else float(now)
+        if self.lockout_until > curr:
+            return max(1, int(self.lockout_until - curr))
+        return 0
+
+    def is_locked(self, now: float = None) -> bool:
+        return self.remaining_seconds(now=now) > 0
+
+    def record_failure(self, now: float = None) -> int:
+        curr = time.time() if now is None else float(now)
+        self.failed_attempts += 1
+        if self.failed_attempts >= 5:
+            self.lockout_until = curr + 180
+            return 180
+        if self.failed_attempts >= 3:
+            self.lockout_until = curr + 30
+            return 30
+        return 0
+
+    def record_success(self):
+        self.failed_attempts = 0
+        self.lockout_until = 0.0
 
 
 def hash_local_secret(plain: str) -> str:
@@ -369,7 +400,7 @@ def save_config(config):
             with open(p, "w", encoding="utf-8") as f:
                 config.write(f)
             try:
-                os.chmod(p, 0o666)
+                os.chmod(p, 0o600)
             except Exception:
                 pass
             saved_any = True
@@ -528,12 +559,16 @@ def play_alert_sound():
             pass
 
     for cmd in [
-        "canberra-gtk-play -i message",
-        "paplay /usr/share/sounds/freedesktop/stereo/complete.oga",
-        "paplay /usr/share/sounds/freedesktop/stereo/bell.oga"
+        ["canberra-gtk-play", "-i", "message"],
+        ["paplay", "/usr/share/sounds/freedesktop/stereo/complete.oga"],
+        ["paplay", "/usr/share/sounds/freedesktop/stereo/bell.oga"],
     ]:
-        if os.system(f"{cmd} > /dev/null 2>&1") == 0:
-            return
+        try:
+            res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
+            if res.returncode == 0:
+                return
+        except Exception:
+            pass
 
     try:
         wav_path = "/tmp/etap_chime.wav"
@@ -549,7 +584,7 @@ def play_alert_sound():
                     decay = max(0.0, 1.0 - (t / dur))
                     val = int(math.sin(2.0 * math.pi * freq * t) * 16383 * decay)
                     wf.writeframes(struct.pack("<h", val))
-        os.system(f"aplay -q {wav_path} > /dev/null 2>&1 &")
+        subprocess.Popen(["aplay", "-q", wav_path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except Exception:
         pass
 
@@ -1554,6 +1589,20 @@ class UpdateWorkerThread(QThread):
                 written = True
             except PermissionError:
                 if sys.platform != "win32":
+                    helper_bin = "/usr/local/bin/tahta-kilit-self-update"
+                    if os.path.exists(helper_bin):
+                        try:
+                            res_sudo = subprocess.run(
+                                ["sudo", "-n", helper_bin],
+                                capture_output=True,
+                                text=True,
+                                timeout=35,
+                            )
+                            if res_sudo.returncode == 0:
+                                written = True
+                        except Exception:
+                            pass
+                if not written and sys.platform != "win32":
                     tmp_f = ""
                     try:
                         with tempfile.NamedTemporaryFile(prefix="etap_upd_", suffix=".py", delete=False) as tf:
@@ -2491,7 +2540,13 @@ class AdminExitOverlayWidget(QWidget):
 
     def show_prompt(self):
         self.input_pwd.clear()
-        self.lbl_error.clear()
+        if not hasattr(self, "lockout_guard"):
+            self.lockout_guard = LocalLockoutGuard()
+        rem = self.lockout_guard.remaining_seconds()
+        if rem > 0:
+            self.lbl_error.setText(f"⏳ Çok fazla hatalı deneme! {rem} sn bekleyiniz.")
+        else:
+            self.lbl_error.clear()
         self.setGeometry(0, 0, self.lock_window.width(), self.lock_window.height())
         self.show()
         self.raise_()
@@ -2503,8 +2558,17 @@ class AdminExitOverlayWidget(QWidget):
             self.lock_window._ensure_keyboard_grab()
 
     def verify_exit(self):
+        if not hasattr(self, "lockout_guard"):
+            self.lockout_guard = LocalLockoutGuard()
+        rem = self.lockout_guard.remaining_seconds()
+        if rem > 0:
+            self.lbl_error.setText(f"⏳ Çok fazla hatalı deneme! {rem} sn bekleyiniz.")
+            self.input_pwd.clear()
+            return
+
         pwd = self.input_pwd.text().strip()
         if verify_local_secret(pwd, self.lock_window.yonetici_sifre):
+            self.lockout_guard.record_success()
             self.lock_window.is_locked = False
             try:
                 self.lock_window.releaseKeyboard()
@@ -2512,7 +2576,11 @@ class AdminExitOverlayWidget(QWidget):
                 pass
             QApplication.quit()
         else:
-            self.lbl_error.setText("❌ Hatalı yönetici şifresi!")
+            lock_sec = self.lockout_guard.record_failure()
+            if lock_sec > 0:
+                self.lbl_error.setText(f"⏳ Çok fazla hatalı deneme! {lock_sec} sn kilitlendi.")
+            else:
+                self.lbl_error.setText("❌ Hatalı yönetici şifresi!")
             self.input_pwd.clear()
 
 
@@ -2754,13 +2822,26 @@ class AdminSettingsAuthOverlayWidget(QWidget):
             self.lock_window._ensure_keyboard_grab()
 
     def verify_auth(self):
+        if not hasattr(self, "lockout_guard"):
+            self.lockout_guard = LocalLockoutGuard()
+        rem = self.lockout_guard.remaining_seconds()
+        if rem > 0:
+            self.lbl_error.setText(f"⏳ Çok fazla hatalı deneme! {rem} sn bekleyiniz.")
+            self.input_pwd.clear()
+            return
+
         pwd = self.input_pwd.text().strip()
         if verify_local_secret(pwd, self.lock_window.yonetici_sifre):
+            self.lockout_guard.record_success()
             self.hide_overlay()
             if hasattr(self.lock_window, "settings_overlay") and self.lock_window.settings_overlay:
                 self.lock_window.settings_overlay.show_settings()
         else:
-            self.lbl_error.setText("❌ Hatalı yönetici şifresi!")
+            lock_sec = self.lockout_guard.record_failure()
+            if lock_sec > 0:
+                self.lbl_error.setText(f"⏳ Çok fazla hatalı deneme! {lock_sec} sn kilitlendi.")
+            else:
+                self.lbl_error.setText("❌ Hatalı yönetici şifresi!")
             self.input_pwd.clear()
 
 
@@ -4467,9 +4548,15 @@ class LockScreenWindow(QMainWindow):
 
     def execute_poweroff_command(self):
         if sys.platform == "win32":
-            os.system("shutdown /s /t 2")
+            subprocess.Popen(["shutdown", "/s", "/t", "2"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         else:
-            os.system("systemctl poweroff || shutdown -h now || poweroff")
+            for cmd in (["systemctl", "poweroff"], ["shutdown", "-h", "now"], ["poweroff"]):
+                try:
+                    res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+                    if res.returncode == 0:
+                        break
+                except Exception:
+                    continue
 
     # -------------------------------------------------------------
     # ⚙️ Ayarlar (In-Window Katman)
