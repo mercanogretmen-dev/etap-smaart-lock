@@ -94,7 +94,7 @@ logger = logging.getLogger("ETAP-Server")
 _enable_docs = getattr(config, "ENABLE_API_DOCS", False)
 app = FastAPI(
     title="ETAP Akıllı Kilit & Mobil Yönetim Sistemi",
-    version="0.10.2",
+    version="0.10.3",
     docs_url="/docs" if _enable_docs else None,
     redoc_url="/redoc" if _enable_docs else None,
     openapi_url="/openapi.json" if _enable_docs else None,
@@ -853,7 +853,7 @@ class PinUpdateRequest(BaseModel):
 
 class ProvisionKeyRequest(BaseModel):
     admin_pin: Optional[str] = ""
-    board_key: str
+    board_key: Optional[str] = ""
     sync_totp: bool = True
 
 
@@ -1669,12 +1669,29 @@ async def update_single_board(req: BoardUpdateRequest, request: Request):
     }
 
 
+@app.get("/api/settings/board-key-status")
+async def get_board_key_status(request: Request):
+    """Render Environment üzerinde BOARD_API_KEY tanımlı olup olmadığını maskeli olarak döner."""
+    require_admin_auth(request)
+    bkey = getattr(config, "BOARD_API_KEY", "").strip()
+    if bkey:
+        masked = f"{bkey[:4]}****{bkey[-2:]}" if len(bkey) >= 6 else "****"
+    else:
+        masked = ""
+    return {
+        "success": True,
+        "configured": bool(bkey),
+        "masked": masked,
+    }
+
+
 @app.post("/api/bulk/provision-key")
 async def bulk_provision_board_key(req: ProvisionKeyRequest, request: Request):
     """Bağlı tüm tahtalara gizli BOARD_API_KEY (tahta_anahtar) ve TOTP tohumunu tek tıkla dağıtır."""
     require_admin_auth(request, req.admin_pin)
 
-    clean_key = (req.board_key or "").strip()
+    server_key = getattr(config, "BOARD_API_KEY", "").strip()
+    clean_key = (req.board_key or "").strip() or server_key
     if not re.fullmatch(r"[\x21-\x7e]{8,64}", clean_key):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -1689,10 +1706,15 @@ async def bulk_provision_board_key(req: ProvisionKeyRequest, request: Request):
         "timestamp": time.time(),
     })
 
+    if server_key and clean_key == server_key:
+        msg = f"{count} bağlı tahtaya mevcut sunucu anahtarı ve TOTP tohumu eşitlendi! ✅"
+    else:
+        msg = f"{count} bağlı tahtaya gizli anahtar ve TOTP tohumu kaydedildi! Şimdi Render Environment → BOARD_API_KEY alanına bu anahtarı girebilirsiniz."
+
     return {
         "success": True,
         "count": count,
-        "message": f"{count} bağlı tahtaya gizli anahtar ve TOTP tohumu kaydedildi! Şimdi Render Environment → BOARD_API_KEY alanına bu anahtarı girebilirsiniz."
+        "message": msg,
     }
 
 

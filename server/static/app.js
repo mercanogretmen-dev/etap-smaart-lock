@@ -262,6 +262,7 @@ async function verifyAdminLogin() {
         fetchOnlineBoards();
       }
       fetchSchoolName();
+      fetchBoardKeyStatus();
     } else {
       const msg = data.detail || "Hatalı Müdür/İdare Giriş Kodu!";
       if (errorEl) {
@@ -337,6 +338,7 @@ function switchTab(tabName) {
         fetchOnlineBoards();
       }
       fetchSchoolName();
+      fetchBoardKeyStatus();
     } else {
       setTimeout(() => document.getElementById("adminLoginPin")?.focus(), 50);
     }
@@ -376,6 +378,7 @@ function switchAdminSubTab(subTabName) {
     stopPreviewWall();
     fetchOnlineBoards();
     fetchSchoolName();
+    fetchBoardKeyStatus();
   }
 }
 
@@ -1395,6 +1398,86 @@ function generateRandomBoardKey() {
   }
   const input = document.getElementById("provisionBoardKey");
   if (input) input.value = out;
+}
+
+async function copyBoardKeyInput() {
+  const input = document.getElementById("provisionBoardKey");
+  const val = (input?.value || "").trim();
+  if (!val) {
+    showToast("Önce bir anahtar yazın veya '🎲 Üret' butonuna basın!", "error");
+    return;
+  }
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(val);
+    } else if (input) {
+      input.select();
+      document.execCommand("copy");
+    }
+    showToast("Tahta anahtarı panoya kopyalandı! 📋", "success");
+  } catch (e) {
+    showToast("Kopyalanamadı, lütfen kutudan elle seçip kopyalayın.", "error");
+  }
+}
+
+async function fetchBoardKeyStatus() {
+  const badge = document.getElementById("boardKeyStatusBadge");
+  const syncBtn = document.getElementById("btnSyncExistingKey");
+  const token = getAdminTokenValue();
+  if (!badge || !token) return;
+
+  try {
+    const res = await fetch("/api/settings/board-key-status", {
+      headers: getAdminHeaders()
+    });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (data.configured) {
+      badge.textContent = `✅ Render Sunucu Anahtarı Aktif (${data.masked || "****"})`;
+      badge.style.color = "#34d399";
+      if (syncBtn) syncBtn.classList.remove("hidden");
+    } else {
+      badge.textContent = "⚠️ Render Environment → BOARD_API_KEY henüz tanımlı değil (boş)";
+      badge.style.color = "#fbbf24";
+      if (syncBtn) syncBtn.classList.add("hidden");
+    }
+  } catch (e) {}
+}
+
+async function syncExistingServerKeyToBoards() {
+  const adminToken = getAdminTokenValue();
+  if (!adminToken) {
+    logoutAdminPanel(true);
+    showToast("Lütfen önce İdare girişi yapınız!", "error");
+    return;
+  }
+
+  const btn = document.getElementById("btnSyncExistingKey");
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "⏳ Eşitleniyor...";
+  }
+  try {
+    const res = await fetch("/api/bulk/provision-key", {
+      method: "POST",
+      headers: getAdminHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ board_key: "", sync_totp: true })
+    });
+    const data = await res.json();
+    if (res.ok && data.success) {
+      showToast(data.message || "Mevcut sunucu anahtarı tahtalara eşitlendi!", "success");
+    } else {
+      if (res.status === 401) logoutAdminPanel(true);
+      showToast(data.detail || "Eşitleme başarısız!", "error");
+    }
+  } catch (err) {
+    showToast("Sunucu hatası: " + err, "error");
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "🔄 Mevcut Render Anahtarını & TOTP'yi Yeni Tahtalara Eşitle";
+    }
+  }
 }
 
 async function provisionBoardKeyToAll() {

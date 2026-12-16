@@ -44,7 +44,7 @@ from PyQt6.QtWidgets import (
 APP_NAME = "Tahta Kilit"
 APP_SUBTITLE = "Etkileşimli Tahta Kilit Uygulaması"
 DEVELOPER_NAME = "MERCAN ROBOTİK"
-APP_VERSION = "v0.10.2"
+APP_VERSION = "v0.10.3"
 DEFAULT_SCHOOL_NAME = "T.C. MİLLÎ EĞİTİM BAKANLIĞI — ETKİLEŞİMLİ TAHTA SİSTEMİ"
 DEFAULT_TEACHER_PIN = "1234"
 
@@ -1882,19 +1882,42 @@ class SettingsOverlayWidget(QWidget):
         self.input_school.installEventFilter(self)
         card_layout.addWidget(self.input_school)
 
-        # 3. Sunucu WebSocket URL
+        # 3. Sunucu WebSocket URL & Tahta Güvenlik Anahtarı (Yan yana kompakt yerleşim)
+        url_key_row = QHBoxLayout()
+        url_key_row.setSpacing(10)
+
+        url_col = QVBoxLayout()
+        url_col.setSpacing(4)
         lbl_u = QLabel("🌐 Sunucu WebSocket Adresi:")
         lbl_u.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
         lbl_u.setStyleSheet("color: #cbd5e1; border: none; background: transparent;")
-        card_layout.addWidget(lbl_u)
+        url_col.addWidget(lbl_u)
 
         self.input_url = QLineEdit()
         self.input_url.setFont(QFont("Segoe UI", 10))
         self.input_url.setFixedHeight(36)
         self.input_url.installEventFilter(self)
-        card_layout.addWidget(self.input_url)
+        url_col.addWidget(self.input_url)
+        url_key_row.addLayout(url_col, 3)
 
-        self.inputs_list = [self.input_board, self.input_school, self.input_url]
+        key_col = QVBoxLayout()
+        key_col.setSpacing(4)
+        lbl_k = QLabel("🔑 Tahta Anahtarı (İsteğe Bağlı):")
+        lbl_k.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
+        lbl_k.setStyleSheet("color: #cbd5e1; border: none; background: transparent;")
+        key_col.addWidget(lbl_k)
+
+        self.input_board_key = QLineEdit()
+        self.input_board_key.setFont(QFont("Segoe UI", 10))
+        self.input_board_key.setFixedHeight(36)
+        self.input_board_key.setPlaceholderText("Render BOARD_API_KEY")
+        self.input_board_key.installEventFilter(self)
+        key_col.addWidget(self.input_board_key)
+        url_key_row.addLayout(key_col, 2)
+
+        card_layout.addLayout(url_key_row)
+
+        self.inputs_list = [self.input_board, self.input_school, self.input_url, self.input_board_key]
         self.active_input = self.input_board
         self._update_input_styles()
 
@@ -2161,6 +2184,8 @@ class SettingsOverlayWidget(QWidget):
         self.input_board.setText(self.lock_window.sinif_adi)
         self.input_school.setText(self.lock_window.okul_adi)
         self.input_url.setText(self.lock_window.sunucu_url)
+        if hasattr(self, "input_board_key"):
+            self.input_board_key.setText(self.lock_window.tahta_anahtar)
         if hasattr(self, "lbl_dev_info"):
             self.lbl_dev_info.setText(f"🆔 Cihaz Kimliği: {self.lock_window.cihaz_id} (Fiziksel Donanıma Özgü)")
         self.active_input = self.input_board
@@ -2195,7 +2220,8 @@ class SettingsOverlayWidget(QWidget):
         new_name = self.input_board.text().strip() or "9-A"
         new_school = self.input_school.text().strip() or "T.C. MİLLÎ EĞİTİM BAKANLIĞI — ETKİLEŞİMLİ TAHTA SİSTEMİ"
         new_url = self.input_url.text().strip()
-        self.lock_window.apply_new_settings(new_name, new_url, new_school)
+        new_board_key = self.input_board_key.text().strip() if hasattr(self, "input_board_key") else None
+        self.lock_window.apply_new_settings(new_name, new_url, new_school, new_board_key=new_board_key)
         self.lbl_status.setText("✅ Ayarlar başarıyla kaydedildi ve uygulandı!")
         self.lbl_status.setStyleSheet("color: #34d399; font-weight: bold; border: none; background: transparent;")
         QTimer.singleShot(600, self.hide_overlay)
@@ -4455,13 +4481,17 @@ class LockScreenWindow(QMainWindow):
         elif hasattr(self, "settings_overlay") and self.settings_overlay:
             self.settings_overlay.show_settings()
 
-    def apply_new_settings(self, new_board: str, new_url: str, new_school: str = None):
+    def apply_new_settings(self, new_board: str, new_url: str, new_school: str = None, new_board_key: str = None):
         old_url = self.sunucu_url
+        old_key = self.tahta_anahtar
 
         self.sinif_adi = new_board
         self.sunucu_url = new_url
         if new_school is not None and new_school.strip():
             self.okul_adi = new_school.strip()
+        if new_board_key is not None:
+            self.tahta_anahtar = new_board_key.strip()
+            self.cfg.set("GENEL", "tahta_anahtar", self.tahta_anahtar)
 
         self.cfg.set("GENEL", "sinif_adi", self.sinif_adi)
         self.cfg.set("GENEL", "okul_adi", self.okul_adi)
@@ -4473,7 +4503,7 @@ class LockScreenWindow(QMainWindow):
         self._fit_school_label_font()
         self.generate_qr()
 
-        if new_url != old_url:
+        if new_url != old_url or self.tahta_anahtar != old_key:
             if hasattr(self, "ws_thread") and self.ws_thread:
                 self.ws_thread.stop()
             self.init_network()

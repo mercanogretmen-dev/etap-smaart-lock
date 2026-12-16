@@ -66,7 +66,9 @@ class TestEtapSmartLockSystem(unittest.TestCase):
         self.assertIn("offlineTotpContent", res_index.text)
         self.assertIn("provisionBoardKey", res_index.text)
         self.assertIn("btnProvisionKey", res_index.text)
-        self.assertIn("v0.10.2", res_index.text)
+        self.assertIn("btnSyncExistingKey", res_index.text)
+        self.assertIn("boardKeyStatusBadge", res_index.text)
+        self.assertIn("v0.10.3", res_index.text)
         self.assertEqual(res_index.headers.get("X-Content-Type-Options"), "nosniff")
         self.assertEqual(res_index.headers.get("X-Frame-Options"), "DENY")
         self.assertIn("default-src 'self'", res_index.headers.get("Content-Security-Policy", ""))
@@ -716,18 +718,18 @@ class TestEtapSmartLockSystem(unittest.TestCase):
                 finally:
                     manager.send_to_board = orig_send
 
-        # 3. version.json ve istemci APP_VERSION uyumu (v0.10.2)
+        # 3. version.json ve istemci APP_VERSION uyumu (v0.10.3)
         with open(os.path.join(PROJECT_ROOT, "version.json"), "r", encoding="utf-8") as vf:
             ver_json = _json.load(vf)
-        self.assertEqual(ver_json.get("version"), "v0.10.2")
+        self.assertEqual(ver_json.get("version"), "v0.10.3")
 
         spec = importlib.util.spec_from_file_location(
-            "kilit_ekrani_v0102",
+            "kilit_ekrani_v0103",
             os.path.join(PROJECT_ROOT, "client-tahta", "kilit_ekrani.py")
         )
         mod_kilit = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod_kilit)
-        self.assertEqual(mod_kilit.APP_VERSION, "v0.10.2")
+        self.assertEqual(mod_kilit.APP_VERSION, "v0.10.3")
         self.assertEqual(ver_json.get("version"), mod_kilit.APP_VERSION)
 
     # -------------------------------------------------------------------------
@@ -807,12 +809,12 @@ class TestEtapSmartLockSystem(unittest.TestCase):
 
         # 5. İstemci yardımcıları doğrulaması
         spec = importlib.util.spec_from_file_location(
-            "kilit_ekrani_v0102_file",
+            "kilit_ekrani_v0103_file",
             os.path.join(PROJECT_ROOT, "client-tahta", "kilit_ekrani.py")
         )
         mod_kilit = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod_kilit)
-        self.assertEqual(mod_kilit.APP_VERSION, "v0.10.2")
+        self.assertEqual(mod_kilit.APP_VERSION, "v0.10.3")
         self.assertEqual(
             mod_kilit.derive_http_base_url("wss://etap-smaart-lock.onrender.com/ws/board/"),
             "https://etap-smaart-lock.onrender.com"
@@ -1363,7 +1365,12 @@ class TestEtapSmartLockSystem(unittest.TestCase):
 
             a_tok = self.client.post("/api/admin/verify", json={"admin_pin": config.ADMIN_PIN}).json()["token"]
 
-            # 2. Tek Tıkla Tahta Anahtarı & TOTP Dağıtımı (POST /api/bulk/provision-key)
+            # 2. Tek Tıkla Tahta Anahtarı & TOTP Dağıtımı (POST /api/bulk/provision-key) & Durum Rozeti
+            self.assertEqual(self.client.get("/api/settings/board-key-status").status_code, 401)
+            res_ks_empty = self.client.get("/api/settings/board-key-status", headers={"X-Admin-Token": a_tok})
+            self.assertEqual(res_ks_empty.status_code, 200)
+            self.assertFalse(res_ks_empty.json()["configured"])
+
             self.assertEqual(
                 self.client.post("/api/bulk/provision-key", json={"board_key": "kisa"}).status_code,
                 401
@@ -1481,7 +1488,7 @@ class TestEtapSmartLockSystem(unittest.TestCase):
                 )
                 self.assertEqual(res_cver.status_code, 200)
                 ver_info = res_cver.json()
-                self.assertEqual(ver_info["version"], "v0.10.2")
+                self.assertEqual(ver_info["version"], "v0.10.3")
 
                 res_cdl = self.client.get(
                     ver_info["download_path"],
@@ -1496,6 +1503,23 @@ class TestEtapSmartLockSystem(unittest.TestCase):
                     hashlib.sha256
                 ).hexdigest()
                 self.assertEqual(expected_hmac, ver_info["hmac_sig"])
+
+                # 5.1 BOARD_API_KEY sunucuda tanımlıyken board_key="" ile mevcut anahtarı eşitleme & maskeli durum
+                res_ks_set = self.client.get("/api/settings/board-key-status", headers={"X-Admin-Token": a_tok})
+                self.assertEqual(res_ks_set.status_code, 200)
+                self.assertTrue(res_ks_set.json()["configured"])
+                self.assertEqual(res_ks_set.json()["masked"], "merc****26")
+
+                res_sync_existing = self.client.post(
+                    "/api/bulk/provision-key",
+                    headers={"X-Admin-Token": a_tok},
+                    json={"board_key": "", "sync_totp": True}
+                )
+                self.assertEqual(res_sync_existing.status_code, 200)
+                sync_cmd = ws1.receive_json()
+                self.assertEqual(sync_cmd.get("action"), "provision_security")
+                self.assertEqual(sync_cmd.get("board_key"), "mercan-gizli-anahtar-2026")
+                self.assertEqual(sync_cmd.get("totp_secret"), totp_sec)
 
             # 6. İstemci URL kilidi harici domainleri reddetmeli, kendi sunucusunu kabul etmeli
             ws_srv = "wss://etap-smaart-lock.onrender.com/ws/board/"

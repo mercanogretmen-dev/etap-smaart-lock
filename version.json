@@ -1,10 +1,10 @@
 {
-  "version": "v0.10.2",
+  "version": "v0.10.3",
   "app_name": "Tahta Kilit",
-  "release_date": "2026-12-15",
-  "description": "Acil Güvenlik Düzeltmesi: Tahta dokunmatik PIN ekranındaki sabit 1234 / ogretmen_pin geri dönüşü kaldırıldı (yalnızca 4 haneli gizli TOTP veya yerel yönetici şifresi açar).",
+  "release_date": "2026-12-16",
+  "description": "Tahta Anahtarı Yönetimi Kolaylaştırıldı: İdare paneline Render anahtar durum rozeti, 📋 Kopyala ve tek tıkla Mevcut Anahtarı Eşitle butonu; tahta Ayarlar ekranına ise 🔑 Tahta Anahtarı kutusu eklendi.",
   "changelog": [
-    "client-tahta/kilit_ekrani.py içindeki verify_pin() fonksiyonunda totp_secret boşken varsayılan 1234 / ogretmen_pin ile kilidin açılmasına izin veren geri dönüş tamamen kaldırıldı.",
-    "Tahta dokunmatik ekranında artık yalnızca geçerli 4 haneli gizli RFC 6238 TOTP kodu veya yerel yönetici şifresi geçerlidir."
+    "İdare panelindeki Tahta Anahtarı & TOTP Dağıtımı kartına GET /api/settings/board-key-status durum rozeti, 📋 Kopyala butonu ve mevcut Render BOARD_API_KEY anahtarını yeni tahtalara tek tıkla eşitleme butonu eklendi.",
+    "Tahtadaki ⚙️ Ayarlar penceresine doğrudan 🔑 Tahta Anahtarı kutusu eklendi (sonradan eklenen veya tamirden dönen tahtalara terminale girmeden anahtar girilebilir)."
   ]
 }

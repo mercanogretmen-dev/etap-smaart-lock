@@ -2,7 +2,7 @@
 
 Bu belge, **ETAP Akıllı Kilit & Mobil Yönetim Sistemi** üzerinde bugüne kadar yapılan (`✅ Yapıldı`) ve önümüzdeki aşamalarda yapılacak (`⬜ Yapılacak`) tüm güvenlik iyileştirmelerini sade ve anlaşılır bir dille özetler.
 
-* **Güncel Sürüm:** `v0.10.2` (Temel katman + Faz 1 + Faz 2 tamamlandı)
+* **Güncel Sürüm:** `v0.10.3` (Temel katman + Faz 1 + Faz 2 tamamlandı)
 * **Otomatik Test Durumu:** `16 / 16` güvenlik ve sistem testi geçiyor (`tests/test_system.py`)
 
 ---
@@ -13,7 +13,7 @@ Bu belge, **ETAP Akıllı Kilit & Mobil Yönetim Sistemi** üzerinde bugüne kad
 | :--- | :---: | :---: | :--- |
 | **Temel Güvenlik Katmanı** | `v0.8.0` | ✅ Yapıldı | Oturum bileti, ilk hız sınırı, şifre özetleme ve acil PIN kapısı |
 | **Faz 1: Sunucu, Web & Altyapı** | `v0.9.0` | ✅ Yapıldı | Sahte IP engeli, PBKDF2 zırhı, gizli `/api/boards`, XSS/CSP ve WebSocket koruması |
-| **Faz 2: Kripto TOTP, QR & Güncelleme** | `v0.10.0` – `v0.10.2` | ✅ Yapıldı | Kırılamaz 4 haneli acil kod (`1234` geri dönüşü kapalı), okul içinden imzalı QR, tek tıkla anahtar dağıtımı ve Render'dan mühürlü güncelleme |
+| **Faz 2: Kripto TOTP, QR & Güncelleme** | `v0.10.0` – `v0.10.3` | ✅ Yapıldı | Kırılamaz 4 haneli acil kod (`1234` geri dönüşü kapalı), okul içinden imzalı QR, tek tıkla anahtar dağıtımı/eşitleme ve Render'dan mühürlü güncelleme |
 | **Faz 3: Pardus Tahta İçi Zırh** | `v0.11.0` | ⬜ Yapılacak | Tahta içi dosya izinleri, kendini dirilten kilit ve denetim günlüğü |
 | **Operasyonel & Yayın Adımları** | — | ⚙️ Bekliyor | Render şifre ayarları, GitHub'a yükleme ve depoyu Gizli (Private) yapma |
 
