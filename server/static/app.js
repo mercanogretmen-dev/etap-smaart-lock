@@ -9,6 +9,14 @@ let cachedOnlineBoards = [];
 let selectedBoard = { id: "", name: "", status: "" };
 let isAdminAuthenticated = false;
 let adminSessionToken = "";
+let adminExecToken = "";
+let adminExecExpiresAt = 0;
+let execUnlockModeOnly = false;
+let activePardusBoardId = "";
+let activePardusBoardName = "";
+let activeExecBoardId = "";
+let activeExecBoardName = "";
+let execStatusCache = { enabled: false, pin_configured: false, ttl_seconds: 300, presets: [] };
 let teacherSessionToken = localStorage.getItem("etap_teacher_token") || "";
 let totpSecret = localStorage.getItem("etap_totp_secret") || "";
 
@@ -263,6 +271,7 @@ async function verifyAdminLogin() {
       }
       fetchSchoolName();
       fetchBoardKeyStatus();
+      fetchRemoteExecStatus();
     } else {
       const msg = data.detail || "Hatalı Müdür/İdare Giriş Kodu!";
       if (errorEl) {
@@ -291,14 +300,20 @@ function logoutAdminPanel(silent = false) {
   stopLiveWatch();
   stopPreviewWall();
   const prevToken = adminSessionToken;
+  const prevExec = adminExecToken;
   if (prevToken) {
+    const hdrs = { "X-Admin-Token": prevToken };
+    if (prevExec) hdrs["X-Exec-Token"] = prevExec;
     fetch("/api/admin/logout", {
       method: "POST",
-      headers: { "X-Admin-Token": prevToken }
+      headers: hdrs
     }).catch(() => {});
   }
   isAdminAuthenticated = false;
   adminSessionToken = "";
+  adminExecToken = "";
+  adminExecExpiresAt = 0;
+  updatePkgExecNotice();
   const loginInput = document.getElementById("adminLoginPin");
   if (loginInput) loginInput.value = "";
   const errorEl = document.getElementById("adminLoginError");
@@ -339,6 +354,7 @@ function switchTab(tabName) {
       }
       fetchSchoolName();
       fetchBoardKeyStatus();
+      fetchRemoteExecStatus();
     } else {
       setTimeout(() => document.getElementById("adminLoginPin")?.focus(), 50);
     }
@@ -418,7 +434,22 @@ async function fetchOnlineBoards() {
         adminTarget.innerHTML = '<option value="all">📢 TÜM OKUL (Tüm Tahtalar)</option>';
       }
       if (adminFileTarget) {
-        adminFileTarget.innerHTML = '<option value="all">📢 TÜM OKUL (Tüm Tahtalar)</option>';
+        while (adminFileTarget.firstChild) adminFileTarget.removeChild(adminFileTarget.firstChild);
+        const allFOpt = document.createElement("option");
+        allFOpt.value = "all";
+        allFOpt.textContent = "📢 TÜM OKUL (Tüm Tahtalar)";
+        adminFileTarget.appendChild(allFOpt);
+      }
+
+      const adminPkgTarget = document.getElementById("adminPkgTarget");
+      let prevPkgTargetVal = "all";
+      if (adminPkgTarget) {
+        prevPkgTargetVal = adminPkgTarget.value || "all";
+        while (adminPkgTarget.firstChild) adminPkgTarget.removeChild(adminPkgTarget.firstChild);
+        const allPkgOpt = document.createElement("option");
+        allPkgOpt.value = "all";
+        allPkgOpt.textContent = "📢 TÜM OKUL (Tüm Tahtalar)";
+        adminPkgTarget.appendChild(allPkgOpt);
       }
 
       // Sadece ve sadece çevrimiçi (online) tahtaları göster
@@ -441,7 +472,18 @@ async function fetchOnlineBoards() {
           fileOpt.textContent = `🖥️ ${displayName}`;
           adminFileTarget.appendChild(fileOpt);
         }
+        // Pardus paket kurucu hedefi
+        if (adminPkgTarget) {
+          const pkgOpt = document.createElement("option");
+          pkgOpt.value = b.id;
+          pkgOpt.textContent = `🖥️ ${displayName}`;
+          adminPkgTarget.appendChild(pkgOpt);
+        }
       });
+      if (adminPkgTarget) {
+        const hasPrev = Array.from(adminPkgTarget.options).some(o => o.value === prevPkgTargetVal);
+        if (hasPrev) adminPkgTarget.value = prevPkgTargetVal;
+      }
 
       // 1A Öğretmen dokunmatik sınıf kartlarını & 2A bilgi rozetini güncelle
       renderTeacherBoardGrid(onlineBoards);
@@ -1618,6 +1660,33 @@ function renderAdminBoardFleet(boards) {
 
     infoDiv.appendChild(topRow);
     infoDiv.appendChild(statusSpan);
+
+    const pInfo = b.pardus_info || {};
+    if (pInfo && pInfo.state) {
+      const pBadge = document.createElement("span");
+      let pCls = "fleet-pardus-badge";
+      let pTxt = "📦 Pardus";
+      if (pInfo.state === "checking") {
+        pTxt = "📦 Pardus kontrol ediliyor...";
+      } else if (pInfo.state === "upgrading") {
+        pTxt = "⬆️ Pardus güncelleniyor...";
+      } else if (pInfo.state === "error") {
+        pTxt = "⚠️ Pardus işlem hatası";
+      } else if (typeof pInfo.count === "number" && pInfo.count > 0) {
+        pCls += " has-updates";
+        pTxt = `📦 ${pInfo.count} Pardus güncellemesi`;
+      } else if (pInfo.reboot_required) {
+        pCls += " has-updates";
+        pTxt = "🔄 Yeniden başlatma gerekli";
+      } else {
+        pCls += " up-to-date";
+        pTxt = "✅ Pardus güncel";
+      }
+      pBadge.className = pCls;
+      pBadge.textContent = pTxt;
+      infoDiv.appendChild(pBadge);
+    }
+
     card.appendChild(infoDiv);
 
     if (previewWallActive) {
@@ -1664,8 +1733,24 @@ function renderAdminBoardFleet(boards) {
     btnShot.textContent = "📸 Ekranı Gör";
     btnShot.addEventListener("click", () => openScreenshotModal(b.id, displayName));
 
+    const btnPardus = document.createElement("button");
+    btnPardus.type = "button";
+    btnPardus.className = "btn-pardus-board";
+    btnPardus.title = "Pardus sistem güncellemelerini yönet";
+    btnPardus.textContent = "📦 Pardus";
+    btnPardus.addEventListener("click", () => openPardusBoardModal(b.id, displayName));
+
+    const btnExec = document.createElement("button");
+    btnExec.type = "button";
+    btnExec.className = "btn-exec-board";
+    btnExec.title = "2FA Korumalı Uzaktan Uçbirim";
+    btnExec.textContent = "💻 Uçbirim";
+    btnExec.addEventListener("click", () => openRemoteExecModal(b.id, displayName));
+
     actionsDiv.appendChild(btnUpdate);
     actionsDiv.appendChild(btnShot);
+    actionsDiv.appendChild(btnPardus);
+    actionsDiv.appendChild(btnExec);
     card.appendChild(actionsDiv);
 
     container.appendChild(card);
@@ -2391,3 +2476,458 @@ document.addEventListener("visibilitychange", () => {
     stopPreviewWall();
   }
 });
+
+// -------------------------------------------------------------
+// 🐧 Pardus Sistem Güncelleme, Program Kurucu & 2FA Uzaktan Uçbirim
+// -------------------------------------------------------------
+function hasValidExecToken() {
+  return Boolean(adminExecToken && Date.now() < adminExecExpiresAt);
+}
+
+function updatePkgExecNotice() {
+  const el = document.getElementById("pkgExecLockNotice");
+  if (!el) return;
+  if (!execStatusCache.enabled) {
+    el.textContent = "⚠️ Program Kurucu & Uçbirim sunucuda kapalı (ENABLE_REMOTE_EXEC=false).";
+    el.style.color = "#f87171";
+  } else if (hasValidExecToken()) {
+    const rem = Math.max(1, Math.ceil((adminExecExpiresAt - Date.now()) / 1000));
+    el.textContent = `🔓 2FA Yetki Açık (${rem} sn kaldı) — Paket kurma/kaldırma hazır.`;
+    el.style.color = "#34d399";
+  } else {
+    el.textContent = "🔒 Program kurma/kaldırma için Uçbirim Yetkisi (2FA) gerekir.";
+    el.style.color = "#fbbf24";
+  }
+}
+
+async function fetchRemoteExecStatus() {
+  if (!getAdminTokenValue()) return;
+  try {
+    const headers = getAdminHeaders();
+    if (hasValidExecToken()) headers["X-Exec-Token"] = adminExecToken;
+    const res = await fetch("/api/admin/exec/status", { headers });
+    if (!res.ok) return;
+    const data = await res.json();
+    execStatusCache = data;
+    if (!data.unlocked && adminExecToken) {
+      adminExecToken = "";
+      adminExecExpiresAt = 0;
+    }
+    updatePkgExecNotice();
+  } catch (e) {
+    // sessizce yoksay
+  }
+}
+
+function renderPardusModalData(boardObj) {
+  const summaryEl = document.getElementById("pardusModalSummary");
+  const listEl = document.getElementById("pardusPackagesList");
+  const outEl = document.getElementById("pardusCommandOutput");
+  if (!summaryEl || !listEl || !outEl) return;
+
+  while (listEl.firstChild) listEl.removeChild(listEl.firstChild);
+  const pInfo = (boardObj && boardObj.pardus_info) || {};
+
+  if (!pInfo || !pInfo.state) {
+    summaryEl.textContent = "Bu tahta için henüz Pardus kontrolü yapılmadı. 'Kontrol Et' butonuna basınız.";
+    outEl.classList.add("hidden");
+    return;
+  }
+
+  let msg = `Durum: ${pInfo.state}`;
+  if (pInfo.state === "checking") msg = "⏳ Tahtada 'apt-get update' ve güncelleme taraması çalışıyor...";
+  else if (pInfo.state === "upgrading") msg = "⬆️ Pardus sistem güncellemeleri / paket işlemi uygulanıyor...";
+  else if (pInfo.state === "done") {
+    msg = (typeof pInfo.count === "number" && pInfo.count > 0)
+      ? `📦 ${pInfo.count} adet güncellenebilir Pardus paketi bulundu.`
+      : "✅ Pardus sistemi tamamen güncel!";
+    if (pInfo.reboot_required) msg += " (🔄 Yeniden başlatma önerilir)";
+  } else if (pInfo.state === "error") {
+    msg = "⚠️ Pardus işlemi hata ile sonuçlandı.";
+  }
+  summaryEl.textContent = msg;
+
+  const pkgs = Array.isArray(pInfo.packages) ? pInfo.packages : [];
+  if (pkgs.length > 0) {
+    pkgs.forEach(line => {
+      const row = document.createElement("div");
+      row.textContent = `• ${line}`;
+      listEl.appendChild(row);
+    });
+  } else {
+    const emptyRow = document.createElement("div");
+    emptyRow.textContent = "Listelenecek bekleyen paket yok.";
+    emptyRow.style.color = "#94a3b8";
+    listEl.appendChild(emptyRow);
+  }
+
+  if (pInfo.output) {
+    outEl.textContent = pInfo.output;
+    outEl.classList.remove("hidden");
+  } else {
+    outEl.textContent = "";
+    outEl.classList.add("hidden");
+  }
+}
+
+function openPardusBoardModal(boardId, boardName) {
+  activePardusBoardId = boardId;
+  activePardusBoardName = boardName || boardId;
+  const titleEl = document.getElementById("pardusModalTitle");
+  if (titleEl) titleEl.textContent = `🐧 Pardus — ${activePardusBoardName}`;
+  const boardObj = cachedOnlineBoards.find(b => b.id === boardId);
+  renderPardusModalData(boardObj);
+  document.getElementById("pardusBoardModal")?.classList.remove("hidden");
+}
+
+function closePardusModal() {
+  document.getElementById("pardusBoardModal")?.classList.add("hidden");
+  activePardusBoardId = "";
+}
+
+async function checkSelectedBoardPardus() {
+  if (!activePardusBoardId) return;
+  if (!getAdminTokenValue()) {
+    logoutAdminPanel(true);
+    return;
+  }
+  try {
+    const res = await fetch("/api/board/pardus-updates/check", {
+      method: "POST",
+      headers: getAdminHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ board_id: activePardusBoardId })
+    });
+    const data = await res.json();
+    if (res.ok && data.success) {
+      showToast(data.message, "success");
+      setTimeout(async () => {
+        await fetchAdminFleet();
+        const fresh = cachedOnlineBoards.find(b => b.id === activePardusBoardId);
+        if (fresh) renderPardusModalData(fresh);
+      }, 2500);
+    } else {
+      if (res.status === 401) logoutAdminPanel(true);
+      showToast(data.detail || "Kontrol başlatılamadı!", "error");
+    }
+  } catch (err) {
+    showToast("Sunucu hatası: " + err, "error");
+  }
+}
+
+async function upgradeSelectedBoardPardus() {
+  if (!activePardusBoardId) return;
+  if (!getAdminTokenValue()) {
+    logoutAdminPanel(true);
+    return;
+  }
+  if (!confirm(`⬆️ '${activePardusBoardName}' tahtasında bekleyen tüm Pardus sistem güncellemeleri kurulsun mu?`)) return;
+  try {
+    const res = await fetch("/api/board/pardus-updates/upgrade", {
+      method: "POST",
+      headers: getAdminHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ board_id: activePardusBoardId })
+    });
+    const data = await res.json();
+    if (res.ok && data.success) {
+      showToast(data.message, "success");
+      fetchAdminFleet();
+    } else {
+      if (res.status === 401) logoutAdminPanel(true);
+      showToast(data.detail || "Güncelleme başlatılamadı!", "error");
+    }
+  } catch (err) {
+    showToast("Sunucu hatası: " + err, "error");
+  }
+}
+
+async function triggerBulkPardusCheck() {
+  if (!getAdminTokenValue()) {
+    logoutAdminPanel(true);
+    return;
+  }
+  try {
+    const res = await fetch("/api/bulk/pardus-updates/check", {
+      method: "POST",
+      headers: getAdminHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({})
+    });
+    const data = await res.json();
+    if (res.ok && data.success) {
+      showToast(data.message, "success");
+      setTimeout(() => fetchOnlineBoards(), 2500);
+    } else {
+      if (res.status === 401) logoutAdminPanel(true);
+      showToast(data.detail || "Toplu kontrol başlatılamadı!", "error");
+    }
+  } catch (err) {
+    showToast("Sunucu hatası: " + err, "error");
+  }
+}
+
+async function confirmBulkPardusUpgrade() {
+  if (!getAdminTokenValue()) {
+    logoutAdminPanel(true);
+    return;
+  }
+  if (!confirm("⬆️ DİKKAT: Okuldaki çevrimiçi TÜM tahtalarda Pardus APT sistem güncellemeleri arka planda kurulacaktır.\n\nOnaylıyor musunuz?")) return;
+  try {
+    const res = await fetch("/api/bulk/pardus-updates/upgrade", {
+      method: "POST",
+      headers: getAdminHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({})
+    });
+    const data = await res.json();
+    if (res.ok && data.success) {
+      showToast(data.message, "success");
+      fetchOnlineBoards();
+    } else {
+      if (res.status === 401) logoutAdminPanel(true);
+      showToast(data.detail || "Toplu güncelleme başlatılamadı!", "error");
+    }
+  } catch (err) {
+    showToast("Sunucu hatası: " + err, "error");
+  }
+}
+
+function openRemoteExecUnlockOnly() {
+  execUnlockModeOnly = true;
+  openRemoteExecModal("", "Program Kurucu 2FA Yetkisi");
+}
+
+async function openRemoteExecModal(boardId, boardName) {
+  if (!getAdminTokenValue()) {
+    logoutAdminPanel(true);
+    showToast("Lütfen önce İdare girişi yapınız!", "error");
+    return;
+  }
+  execUnlockModeOnly = !boardId;
+  activeExecBoardId = boardId || "";
+  activeExecBoardName = boardName || boardId || "Program Kurucu";
+
+  const titleEl = document.getElementById("remoteExecTitle");
+  if (titleEl) {
+    titleEl.textContent = execUnlockModeOnly
+      ? "🔐 Uçbirim & Program Kurucu Yetkisi (2FA)"
+      : `💻 Uçbirim — ${activeExecBoardName}`;
+  }
+
+  const errEl = document.getElementById("execUnlockError");
+  if (errEl) {
+    errEl.textContent = "";
+    errEl.classList.add("hidden");
+  }
+
+  await fetchRemoteExecStatus();
+
+  const disabledNotice = document.getElementById("execDisabledNotice");
+  const unlockSec = document.getElementById("execUnlockSection");
+  const workSec = document.getElementById("execWorkspaceSection");
+  const presetGrid = document.getElementById("execPresetGrid");
+  const freeGroup = document.getElementById("execFreeCmdGroup");
+
+  if (!execStatusCache.enabled) {
+    disabledNotice?.classList.remove("hidden");
+    unlockSec?.classList.add("hidden");
+    workSec?.classList.add("hidden");
+  } else {
+    disabledNotice?.classList.add("hidden");
+    if (hasValidExecToken()) {
+      unlockSec?.classList.add("hidden");
+      workSec?.classList.remove("hidden");
+      const rem = Math.max(1, Math.ceil((adminExecExpiresAt - Date.now()) / 1000));
+      const ttlBadge = document.getElementById("execTtlBadge");
+      if (ttlBadge) ttlBadge.textContent = `🔓 Yetki Açık (~${Math.ceil(rem / 60)} dk)`;
+    } else {
+      unlockSec?.classList.remove("hidden");
+      workSec?.classList.add("hidden");
+    }
+  }
+
+  if (presetGrid) {
+    while (presetGrid.firstChild) presetGrid.removeChild(presetGrid.firstChild);
+    if (execUnlockModeOnly) {
+      presetGrid.classList.add("hidden");
+      freeGroup?.classList.add("hidden");
+      const outEl = document.getElementById("remoteExecOutput");
+      if (outEl) outEl.textContent = "2FA yetkisi açık! Bu pencereyi kapatıp Program Kur / Kaldır butonlarını kullanabilirsiniz.";
+    } else {
+      presetGrid.classList.remove("hidden");
+      freeGroup?.classList.remove("hidden");
+      const presets = Array.isArray(execStatusCache.presets) ? execStatusCache.presets : [];
+      presets.forEach(p => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `btn-preset${p.id === "reboot" ? " danger" : ""}`;
+        btn.textContent = p.label;
+        btn.title = p.desc || "";
+        btn.addEventListener("click", () => runPresetRemoteCommand(p.id, p.label));
+        presetGrid.appendChild(btn);
+      });
+    }
+  }
+
+  document.getElementById("remoteExecModal")?.classList.remove("hidden");
+}
+
+function closeRemoteExecModal() {
+  document.getElementById("remoteExecModal")?.classList.add("hidden");
+}
+
+async function submitRemoteExecUnlock() {
+  const pinInput = document.getElementById("execPinInput");
+  const totpInput = document.getElementById("execTotpInput");
+  const errEl = document.getElementById("execUnlockError");
+  const btn = document.getElementById("btnUnlockExec");
+
+  const execPin = (pinInput?.value || "").trim();
+  const totp = (totpInput?.value || "").trim();
+  if (!execPin || !totp) {
+    if (errEl) {
+      errEl.textContent = "Lütfen Uçbirim Şifresini ve 4 haneli TOTP kodunu giriniz.";
+      errEl.classList.remove("hidden");
+    }
+    return;
+  }
+
+  if (btn) btn.disabled = true;
+  try {
+    const res = await fetch("/api/admin/exec/unlock", {
+      method: "POST",
+      headers: getAdminHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ exec_pin: execPin, totp })
+    });
+    const data = await res.json();
+    if (res.ok && data.success && data.exec_token) {
+      adminExecToken = data.exec_token;
+      const ttlMs = (Number(data.expires_in) || 300) * 1000;
+      adminExecExpiresAt = Date.now() + ttlMs;
+      if (pinInput) pinInput.value = "";
+      if (totpInput) totpInput.value = "";
+      if (errEl) errEl.classList.add("hidden");
+      updatePkgExecNotice();
+      showToast(data.message || "Uçbirim yetkisi açıldı.", "success");
+      await openRemoteExecModal(activeExecBoardId, activeExecBoardName);
+    } else {
+      const msg = data.detail || "Doğrulama başarısız!";
+      if (errEl) {
+        errEl.textContent = msg;
+        errEl.classList.remove("hidden");
+      }
+      showToast(msg, "error");
+    }
+  } catch (err) {
+    showToast("Sunucu hatası: " + err, "error");
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function runPresetRemoteCommand(presetId, label) {
+  if (presetId === "reboot" && !confirm(`🔄 '${activeExecBoardName}' tahtası yeniden başlatılsın mı?`)) {
+    return;
+  }
+  await executeRemoteExecRequest({ board_id: activeExecBoardId, preset: presetId }, label || presetId);
+}
+
+async function runFreeRemoteCommand() {
+  const input = document.getElementById("remoteExecInput");
+  const cmd = (input?.value || "").trim();
+  if (!cmd) {
+    showToast("Lütfen bir terminal komutu yazınız.", "warning");
+    return;
+  }
+  await executeRemoteExecRequest({ board_id: activeExecBoardId, command: cmd }, `$ ${cmd}`);
+}
+
+async function executeRemoteExecRequest(payload, titleLabel) {
+  const outEl = document.getElementById("remoteExecOutput");
+  if (!hasValidExecToken()) {
+    await openRemoteExecModal(activeExecBoardId, activeExecBoardName);
+    return;
+  }
+  if (outEl) outEl.textContent = `${titleLabel}\n⏳ Tahtada çalıştırılıyor...`;
+
+  try {
+    const res = await fetch("/api/board/exec", {
+      method: "POST",
+      headers: getAdminHeaders({
+        "Content-Type": "application/json",
+        "X-Exec-Token": adminExecToken
+      }),
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json();
+    if (res.ok && data.success) {
+      let text = `${titleLabel}\n[Çıkış Kodu: ${data.exit_code} • ${data.duration_ms} ms]\n`;
+      if (data.stdout) text += `\n${data.stdout}`;
+      if (data.stderr) text += `\n[STDERR]\n${data.stderr}`;
+      if (!data.stdout && !data.stderr) text += "\n(Çıktı boş)";
+      if (outEl) outEl.textContent = text;
+    } else {
+      if (res.status === 401) {
+        adminExecToken = "";
+        adminExecExpiresAt = 0;
+        updatePkgExecNotice();
+        await openRemoteExecModal(activeExecBoardId, activeExecBoardName);
+      }
+      if (outEl) outEl.textContent = `❌ Hata: ${data.detail || "Komut çalıştırılamadı."}`;
+      showToast(data.detail || "Komut çalıştırılamadı!", "error");
+    }
+  } catch (err) {
+    if (outEl) outEl.textContent = `❌ Bağlantı hatası: ${err}`;
+    showToast("Sunucu hatası: " + err, "error");
+  }
+}
+
+async function submitPardusPackages(operation) {
+  if (!getAdminTokenValue()) {
+    logoutAdminPanel(true);
+    return;
+  }
+  if (!hasValidExecToken()) {
+    showToast("Program kurma/kaldırma için önce 2FA Uçbirim Yetkisini açınız.", "warning");
+    openRemoteExecUnlockOnly();
+    return;
+  }
+  const target = document.getElementById("adminPkgTarget")?.value || "all";
+  const pkgs = (document.getElementById("adminPkgInput")?.value || "").trim();
+  if (!pkgs) {
+    showToast("Lütfen en az bir paket adı yazınız (Örn: vlc gimp).", "warning");
+    return;
+  }
+
+  const opLabel = operation === "remove" ? "KALDIRILACAK" : "KURULACAK";
+  const targetLabel = target === "all" ? "TÜM TAHTALARA" : "Seçili tahtaya";
+  if (!confirm(`📦 '${pkgs}' paketleri ${targetLabel} ${opLabel}.\n\nOnaylıyor musunuz?`)) return;
+
+  const url = target === "all" ? "/api/bulk/pardus-packages" : "/api/board/pardus-packages";
+  const body = target === "all"
+    ? { operation, packages: pkgs }
+    : { board_id: target, operation, packages: pkgs };
+
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: getAdminHeaders({
+        "Content-Type": "application/json",
+        "X-Exec-Token": adminExecToken
+      }),
+      body: JSON.stringify(body)
+    });
+    const data = await res.json();
+    if (res.ok && data.success) {
+      showToast(data.message, "success");
+      fetchOnlineBoards();
+    } else {
+      if (res.status === 401 && !getAdminTokenValue()) logoutAdminPanel(true);
+      if (res.status === 401) {
+        adminExecToken = "";
+        adminExecExpiresAt = 0;
+        updatePkgExecNotice();
+      }
+      showToast(data.detail || "Paket işlemi başlatılamadı!", "error");
+    }
+  } catch (err) {
+    showToast("Sunucu hatası: " + err, "error");
+  }
+}

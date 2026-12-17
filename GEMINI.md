@@ -55,6 +55,12 @@ Pardus ETAP yüklü akıllı tahtalar için geliştirilen hibrit kilit, uzaktan 
    * **Pardus İzin Kilidi & Watchdog:** `chmod 777/666` kaldırıldı (`/opt/etap-smartlock` root-only, `config.ini` `640/600`); `systemd` kullanıcı servisi (`Restart=always, RestartSec=2`) ve Xorg `DontVTSwitch` eklendi.
    * **Yerel Brute-Force Kilidi & Güvenli Alt Süreçler:** `LocalLockoutGuard` (3 hata: 30 sn, 5 hata: 180 sn) Ayarlar & `Ctrl+Shift+Q` yönetici ekranlarına eklendi; `os.system` çağrıları `subprocess` ile değiştirildi.
    * **Güvenlik Olay Günlüğü:** `SecurityAuditLogger` (`server/data/audit.log`) ve `GET /api/admin/audit-logs` eklendi.
+   * **Kilitli Klasörde Uzaktan Güncelleme:** Parametresiz `tahta-kilit-self-update` root yardımcısı ve kısıtlı `/etc/sudoers.d/tahta-kilit` izni eklendi.
+
+15. **Pardus Sistem Güncelleme, Güvenli Program Kurucu & 2FA Uzaktan Uçbirim (`v0.12.0`):**
+   * **Pardus Güncelleme Modülü:** `tahta-kilit-pardus-update` root yardımcısıyla tekil/toplu `check` ve etkileşimsiz `upgrade` + İdare panelinde tahta bazlı paket rozetleri & detay modalı.
+   * **Güvenli Program Kurucu (`apt-get install/remove`):** 1–10 adet `^[a-z0-9][a-z0-9+.\-]{0,63}$` doğrulamalı paket kurma/kaldırma (tek tahta veya tüm okul).
+   * **5 Katmanlı Uzaktan Uçbirim:** Varsayılan kapalı (`ENABLE_REMOTE_EXEC=false`), `REMOTE_EXEC_PIN` + 4 haneli TOTP ile 5 dk geçerli `X-Exec-Token` (`POST /api/admin/exec/unlock`), hazır komutlar + normal kullanıcı yetkili/kara listeli tekil serbest uçbirim (`POST /api/board/exec`), `SecurityAuditLogger` kaydı.
 
 ## 📂 Dosya Yapısı
 * `server/`: FastAPI + WebSockets sunucusu (`main.py`, `config.py`, `data/settings.json`), `Dockerfile` ve `static/` altında mobil telefon arayüzü (PWA/QR okuyucu, `manifest.json`, `sw.js`, mobil ikonlar).
@@ -67,8 +73,9 @@ Pardus ETAP yüklü akıllı tahtalar için geliştirilen hibrit kilit, uzaktan 
 * `MEB_VE_RENDER_NOTLARI.md`: Render 15 dk uyku/kota optimizasyonu (cron-job.org) ve MEB Fatih ağı SSL/filtre rehberi.
 
 ## 🏷️ Versiyon Takibi, Sürümleme Kuralı & Kararlı Sürümler (Git)
-* **Sürümleme Kuralı (`0.x` Serisi):** Kullanıcı açıkça tam kararlı `v1.0.0` sürümüne geçilmesini isteyene kadar tüm özellik sürümleri **`0.x` geliştirme/ön-yayın serisinde** artırılarak ilerler (`v0.4.0` -> `v0.5.0` -> `v0.6.0` -> `v0.7.0` -> `v0.8.0` -> `v0.9.0` -> `v0.10.0` -> `v0.10.1` -> `v0.10.2` -> `v0.10.3` -> `v0.11.0`).
-* **`v0.11.0` (Güncel Geliştirme Sürümü):** Faz 3 Güvenlik Sertleştirme (`chmod 777/666` kaldırma, `LocalLockoutGuard` yerel yönetici brute-force kilidi, `systemd` watchdog, Xorg `DontVTSwitch`, `os.system` -> `subprocess` temizliği, `SecurityAuditLogger` & `GET /api/admin/audit-logs`), `tahta-kilit_0.11.0_all.deb` paketi ve 17/17 geçen test paketi.
+* **Sürümleme Kuralı (`0.x` Serisi):** Kullanıcı açıkça tam kararlı `v1.0.0` sürümüne geçilmesini isteyene kadar tüm özellik sürümleri **`0.x` geliştirme/ön-yayın serisinde** artırılarak ilerler (`v0.4.0` -> `v0.5.0` -> `v0.6.0` -> `v0.7.0` -> `v0.8.0` -> `v0.9.0` -> `v0.10.0` -> `v0.10.1` -> `v0.10.2` -> `v0.10.3` -> `v0.11.0` -> `v0.12.0`).
+* **`v0.12.0` (Güncel Geliştirme Sürümü):** Pardus Sistem Güncelleme Modülü, Güvenli APT Program Kurucu ve 2FA Korumalı Tekil Uzaktan Uçbirim (`tahta-kilit-pardus-update`, `X-Exec-Token`, `REMOTE_EXEC_PIN` + TOTP), `tahta-kilit_0.12.0_all.deb` paketi ve 18/18 geçen test paketi.
+* **`v0.11.0` (Önceki Geliştirme Sürümü — Etiket / Tag) — Commit `9917cac`:** Faz 3 Güvenlik Sertleştirme (`chmod 777/666` kaldırma, `LocalLockoutGuard` yerel yönetici brute-force kilidi, `systemd` watchdog, Xorg `DontVTSwitch`, `os.system` -> `subprocess` temizliği, `SecurityAuditLogger` & `GET /api/admin/audit-logs`, `tahta-kilit-self-update`), `tahta-kilit_0.11.0_all.deb` paketi ve 17/17 geçen test paketi.
 * **`v0.10.3` (Önceki Geliştirme Sürümü — Etiket / Tag) — Commit `5427165`:** İdare paneline `GET /api/settings/board-key-status` durum rozeti, `📋 Kopyala` ve mevcut `BOARD_API_KEY` eşitleme butonu; tahta `SettingsOverlayWidget` içine `🔑 Tahta Anahtarı` kutusu eklendi.
 * **`v0.10.2` (Önceki Geliştirme Sürümü — Etiket / Tag) — Commit `4f1c50b`:** `kilit_ekrani.py` `verify_pin()` içindeki `ogretmen_pin` (`1234`) geri dönüşü kaldırılarak `check_lockscreen_pin()` yalnızca RFC 6238 TOTP veya yerel yönetici şifresini kabul edecek şekilde sertleştirildi; `tahta-kilit_0.10.2_all.deb` ve `server/releases/` senkronize edildi.
 * **`v0.10.1` (Önceki Geliştirme Sürümü — Etiket / Tag) — Commit `346f462`:** RFC 6238 HMAC-SHA256 TOTP hızlı tahta girişi için 4 haneye düşürüldü; `tahta-kilit_0.10.1_all.deb` ve `server/releases/` senkronize edildi; 16/16 test geçiyor.

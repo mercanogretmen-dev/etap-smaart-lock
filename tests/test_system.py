@@ -68,7 +68,9 @@ class TestEtapSmartLockSystem(unittest.TestCase):
         self.assertIn("btnProvisionKey", res_index.text)
         self.assertIn("btnSyncExistingKey", res_index.text)
         self.assertIn("boardKeyStatusBadge", res_index.text)
-        self.assertIn("v0.11.0", res_index.text)
+        self.assertIn("v0.12.0", res_index.text)
+        self.assertIn("pardusBoardModal", res_index.text)
+        self.assertIn("remoteExecModal", res_index.text)
         self.assertEqual(res_index.headers.get("X-Content-Type-Options"), "nosniff")
         self.assertEqual(res_index.headers.get("X-Frame-Options"), "DENY")
         self.assertIn("default-src 'self'", res_index.headers.get("Content-Security-Policy", ""))
@@ -718,18 +720,18 @@ class TestEtapSmartLockSystem(unittest.TestCase):
                 finally:
                     manager.send_to_board = orig_send
 
-        # 3. version.json ve istemci APP_VERSION uyumu (v0.11.0)
+        # 3. version.json ve istemci APP_VERSION uyumu (v0.12.0)
         with open(os.path.join(PROJECT_ROOT, "version.json"), "r", encoding="utf-8") as vf:
             ver_json = _json.load(vf)
-        self.assertEqual(ver_json.get("version"), "v0.11.0")
+        self.assertEqual(ver_json.get("version"), "v0.12.0")
 
         spec = importlib.util.spec_from_file_location(
-            "kilit_ekrani_v011",
+            "kilit_ekrani_v012",
             os.path.join(PROJECT_ROOT, "client-tahta", "kilit_ekrani.py")
         )
         mod_kilit = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod_kilit)
-        self.assertEqual(mod_kilit.APP_VERSION, "v0.11.0")
+        self.assertEqual(mod_kilit.APP_VERSION, "v0.12.0")
         self.assertEqual(ver_json.get("version"), mod_kilit.APP_VERSION)
 
     # -------------------------------------------------------------------------
@@ -809,12 +811,12 @@ class TestEtapSmartLockSystem(unittest.TestCase):
 
         # 5. İstemci yardımcıları doğrulaması
         spec = importlib.util.spec_from_file_location(
-            "kilit_ekrani_v011_file",
+            "kilit_ekrani_v012_file",
             os.path.join(PROJECT_ROOT, "client-tahta", "kilit_ekrani.py")
         )
         mod_kilit = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod_kilit)
-        self.assertEqual(mod_kilit.APP_VERSION, "v0.11.0")
+        self.assertEqual(mod_kilit.APP_VERSION, "v0.12.0")
         self.assertEqual(
             mod_kilit.derive_http_base_url("wss://etap-smaart-lock.onrender.com/ws/board/"),
             "https://etap-smaart-lock.onrender.com"
@@ -1488,7 +1490,7 @@ class TestEtapSmartLockSystem(unittest.TestCase):
                 )
                 self.assertEqual(res_cver.status_code, 200)
                 ver_info = res_cver.json()
-                self.assertEqual(ver_info["version"], "v0.11.0")
+                self.assertEqual(ver_info["version"], "v0.12.0")
 
                 res_cdl = self.client.get(
                     ver_info["download_path"],
@@ -1614,6 +1616,220 @@ class TestEtapSmartLockSystem(unittest.TestCase):
         self.assertIn("auth_admin_success", event_names)
         self.assertTrue(len(audit_logger.recent(5)) >= 2)
         rate_limiter.reset()
+
+    # -------------------------------------------------------------------------
+    # 18. Pardus Sistem Güncelleme, Güvenli Program Kurucu & 2FA Uçbirim (v0.12.0)
+    # -------------------------------------------------------------------------
+    def test_18_pardus_updates_and_remote_exec_v0120(self):
+        """Pardus check/upgrade akışını, 2FA X-Exec-Token kapısını, paket beyaz listesini ve yasaklı komut reddini doğrular."""
+        import importlib.util
+        import importlib.machinery
+        import json
+        from server.main import generate_totp_code, get_totp_secret, audit_logger
+
+        spec = importlib.util.spec_from_file_location(
+            "kilit_ekrani_v012_p4",
+            os.path.join(PROJECT_ROOT, "client-tahta", "kilit_ekrani.py")
+        )
+        mod_kilit = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod_kilit)
+
+        loader_p = importlib.machinery.SourceFileLoader(
+            "pardus_helper_v012",
+            os.path.join(PROJECT_ROOT, "client-tahta", "tahta-kilit-pardus-update")
+        )
+        spec_p = importlib.util.spec_from_loader("pardus_helper_v012", loader_p)
+        mod_pardus = importlib.util.module_from_spec(spec_p)
+        spec_p.loader.exec_module(mod_pardus)
+
+        # 1. İstemci & Root yardımcı paket / tehlikeli komut doğrulaması
+        self.assertEqual(mod_pardus.validate_packages(["vlc", "gimp"]), ["vlc", "gimp"])
+        with self.assertRaises(ValueError):
+            mod_pardus.validate_packages(["vlc;rm"])
+        self.assertTrue(mod_kilit.is_dangerous_command("rm -rf /"))
+        self.assertTrue(mod_kilit.is_dangerous_command("sudo cat /etc/shadow"))
+        self.assertFalse(mod_kilit.is_dangerous_command("ls -la ~/Masaüstü"))
+
+        # 2. Kurulum & .deb paketleyicide tahta-kilit-self-update ve tahta-kilit-pardus-update olmalı
+        for rel_path in ("client-tahta/kur_pardus.sh", "build_deb_package.py"):
+            with open(os.path.join(PROJECT_ROOT, rel_path), "r", encoding="utf-8") as f:
+                txt = f.read()
+            self.assertIn("tahta-kilit-self-update", txt)
+            self.assertIn("tahta-kilit-pardus-update", txt)
+            self.assertIn("/etc/sudoers.d/tahta-kilit", txt)
+
+        a_tok = self.client.post("/api/admin/verify", json={"admin_pin": config.ADMIN_PIN}).json()["token"]
+        orig_enable = config.ENABLE_REMOTE_EXEC
+        orig_exec_pin = config.REMOTE_EXEC_PIN
+        rate_limiter.reset()
+
+        try:
+            # 3. Varsayılan olarak kapalıyken (ENABLE_REMOTE_EXEC=false) tüm exec/paket uç noktaları 403 vermeli
+            config.ENABLE_REMOTE_EXEC = False
+            res_status_off = self.client.get("/api/admin/exec/status", headers={"X-Admin-Token": a_tok})
+            self.assertEqual(res_status_off.status_code, 200)
+            self.assertFalse(res_status_off.json()["enabled"])
+
+            res_unlock_off = self.client.post(
+                "/api/admin/exec/unlock",
+                headers={"X-Admin-Token": a_tok},
+                json={"exec_pin": "any", "totp": "0000"}
+            )
+            self.assertEqual(res_unlock_off.status_code, 403)
+
+            res_exec_off = self.client.post(
+                "/api/board/exec",
+                headers={"X-Admin-Token": a_tok},
+                json={"board_id": "etap-p4-1", "preset": "disk"}
+            )
+            self.assertEqual(res_exec_off.status_code, 403)
+
+            res_pkg_off = self.client.post(
+                "/api/board/pardus-packages",
+                headers={"X-Admin-Token": a_tok},
+                json={"board_id": "etap-p4-1", "operation": "install", "packages": "vlc"}
+            )
+            self.assertEqual(res_pkg_off.status_code, 403)
+
+            # 4. Aktif edildikten sonra 2FA (REMOTE_EXEC_PIN + TOTP) doğrulaması
+            config.ENABLE_REMOTE_EXEC = True
+            config.REMOTE_EXEC_PIN = "SuperExec!2026"
+            valid_totp = generate_totp_code(get_totp_secret())
+
+            # Hatalı PIN veya hatalı TOTP -> 401
+            self.assertEqual(
+                self.client.post(
+                    "/api/admin/exec/unlock",
+                    headers={"X-Admin-Token": a_tok},
+                    json={"exec_pin": "yanlis", "totp": valid_totp}
+                ).status_code,
+                401
+            )
+            self.assertEqual(
+                self.client.post(
+                    "/api/admin/exec/unlock",
+                    headers={"X-Admin-Token": a_tok},
+                    json={"exec_pin": "SuperExec!2026", "totp": "0000" if valid_totp != "0000" else "9999"}
+                ).status_code,
+                401
+            )
+
+            # Geçerli 2FA -> X-Exec-Token
+            res_unlock_ok = self.client.post(
+                "/api/admin/exec/unlock",
+                headers={"X-Admin-Token": a_tok},
+                json={"exec_pin": "SuperExec!2026", "totp": valid_totp}
+            )
+            self.assertEqual(res_unlock_ok.status_code, 200)
+            exec_tok = res_unlock_ok.json()["exec_token"]
+            self.assertTrue(len(exec_tok) > 20)
+
+            with self.client.websocket_connect("/ws/board/etap-p4-1?name=12-D&version=v0.12.0") as ws:
+                _ = ws.receive_text()  # welcome
+
+                # 5. Pardus Check & Upgrade + WS durum bildirimi -> /api/boards içinde görünmeli
+                res_chk = self.client.post(
+                    "/api/board/pardus-updates/check",
+                    headers={"X-Admin-Token": a_tok},
+                    json={"board_id": "etap-p4-1"}
+                )
+                self.assertEqual(res_chk.status_code, 200)
+                chk_cmd = json.loads(ws.receive_text())
+                self.assertEqual(chk_cmd["action"], "pardus_check_updates")
+
+                ws.send_text(json.dumps({
+                    "action": "pardus_update_status",
+                    "state": "done",
+                    "mode": "check",
+                    "count": 3,
+                    "packages": ["vlc/stable 3.0", "gimp/stable 2.10", "firefox-esr/stable 115"],
+                    "reboot_required": True,
+                    "ok": True,
+                    "output": "3 paket güncellenebilir"
+                }))
+
+                res_upg = self.client.post(
+                    "/api/bulk/pardus-updates/upgrade",
+                    headers={"X-Admin-Token": a_tok},
+                    json={}
+                )
+                self.assertEqual(res_upg.status_code, 200)
+                self.assertEqual(json.loads(ws.receive_text())["action"], "pardus_run_upgrade")
+
+                # 6. Güvenli Paket Kurulumu vs Komut Enjeksiyonu
+                res_bad_pkg = self.client.post(
+                    "/api/board/pardus-packages",
+                    headers={"X-Admin-Token": a_tok, "X-Exec-Token": exec_tok},
+                    json={"board_id": "etap-p4-1", "operation": "install", "packages": "vlc; id"}
+                )
+                self.assertEqual(res_bad_pkg.status_code, 400)
+
+                res_good_pkg = self.client.post(
+                    "/api/bulk/pardus-packages",
+                    headers={"X-Admin-Token": a_tok, "X-Exec-Token": exec_tok},
+                    json={"operation": "install", "packages": "vlc, gimp"}
+                )
+                self.assertEqual(res_good_pkg.status_code, 200)
+                pkg_cmd = json.loads(ws.receive_text())
+                self.assertEqual(pkg_cmd["action"], "pardus_manage_packages")
+                self.assertEqual(pkg_cmd["packages"], ["vlc", "gimp"])
+
+                # 7. Uzaktan Uçbirim: tehlikeli komut reddi + güvenli hazır/serbest komut yanıtı
+                res_danger = self.client.post(
+                    "/api/board/exec",
+                    headers={"X-Admin-Token": a_tok, "X-Exec-Token": exec_tok},
+                    json={"board_id": "etap-p4-1", "command": "rm -rf /"}
+                )
+                self.assertEqual(res_danger.status_code, 400)
+
+                orig_send = manager.send_to_board
+
+                async def mock_send_exec(board_id: str, message: dict) -> bool:
+                    if message.get("action") == "remote_exec" and message.get("request_id"):
+                        req_id = message["request_id"]
+                        fut = manager.pending_execs.pop(req_id, None)
+                        if fut and not fut.done():
+                            fut.set_result({
+                                "action": "remote_exec_result",
+                                "request_id": req_id,
+                                "stdout": "Filesystem Size Used Avail\nmerhaba",
+                                "stderr": "",
+                                "exit_code": 0,
+                                "duration_ms": 14,
+                            })
+                        return True
+                    return await orig_send(board_id, message)
+
+                manager.send_to_board = mock_send_exec
+                try:
+                    res_preset = self.client.post(
+                        "/api/board/exec",
+                        headers={"X-Admin-Token": a_tok, "X-Exec-Token": exec_tok},
+                        json={"board_id": "etap-p4-1", "preset": "disk"}
+                    )
+                    self.assertEqual(res_preset.status_code, 200)
+                    self.assertEqual(res_preset.json()["exit_code"], 0)
+                    self.assertIn("Filesystem", res_preset.json()["stdout"])
+
+                    res_free = self.client.post(
+                        "/api/board/exec",
+                        headers={"X-Admin-Token": a_tok, "X-Exec-Token": exec_tok},
+                        json={"board_id": "etap-p4-1", "command": "echo merhaba"}
+                    )
+                    self.assertEqual(res_free.status_code, 200)
+                    self.assertIn("merhaba", res_free.json()["stdout"])
+                finally:
+                    manager.send_to_board = orig_send
+
+            # Audit log içinde remote_exec ve pardus_packages kayıtlarını doğrula
+            events = [e["event"] for e in audit_logger.recent(30)]
+            self.assertIn("remote_exec", events)
+            self.assertIn("remote_exec_blocked", events)
+            self.assertIn("pardus_packages_bulk", events)
+        finally:
+            config.ENABLE_REMOTE_EXEC = orig_enable
+            config.REMOTE_EXEC_PIN = orig_exec_pin
+            rate_limiter.reset()
 
 
 if __name__ == "__main__":

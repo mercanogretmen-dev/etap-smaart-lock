@@ -1,0 +1,234 @@
+#!/usr/bin/env python3
+"""Root yetkili, beyaz listeli Pardus APT güncelleme ve paket yönetim yardımcısı.
+
+Normal kullanıcı yetkisiyle çalışan kilit_ekrani.py yalnızca sabit alt komutlarla
+`sudo -n /usr/local/bin/tahta-kilit-pardus-update <komut> [paketler...]`
+çağrısı yapabilir. Dışarıdan keyfi kabuk komutu çalıştırmaz; paket adları sıkı
+regex doğrulamasından geçirilir.
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+
+SAFE_APT_PACKAGE_RE = re.compile(r"^[a-z0-9][a-z0-9+.\-]{0,63}$")
+MAX_OUTPUT_CHARS = 12000
+
+
+def _apt_env() -> dict:
+    env = os.environ.copy()
+    env["DEBIAN_FRONTEND"] = "noninteractive"
+    env["LANG"] = "C.UTF-8"
+    return env
+
+
+def _is_reboot_required() -> bool:
+    return os.path.exists("/var/run/reboot-required") or os.path.exists("/run/reboot-required")
+
+
+def _clip(text: str, limit: int = MAX_OUTPUT_CHARS) -> str:
+    if not text:
+        return ""
+    if len(text) <= limit:
+        return text
+    return "...(önceki satırlar kırpıldı)...\n" + text[-limit:]
+
+
+def _emit(payload: dict, code: int = 0) -> int:
+    print(json.dumps(payload, ensure_ascii=False))
+    return code
+
+
+def validate_packages(raw_args: list[str]) -> list[str]:
+    if not raw_args or len(raw_args) > 10:
+        raise ValueError("Paket sayısı 1 ile 10 arasında olmalıdır.")
+    cleaned: list[str] = []
+    for item in raw_args:
+        pkg = (item or "").strip().lower()
+        if not SAFE_APT_PACKAGE_RE.match(pkg):
+            raise ValueError(f"Geçersiz paket adı: {item}")
+        if pkg not in cleaned:
+            cleaned.append(pkg)
+    return cleaned
+
+
+def cmd_check() -> int:
+    env = _apt_env()
+    upd = subprocess.run(
+        ["apt-get", "update", "-qq"],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env=env,
+        stdin=subprocess.DEVNULL,
+    )
+    lst = subprocess.run(
+        ["apt", "list", "--upgradable"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env=env,
+        stdin=subprocess.DEVNULL,
+    )
+    packages: list[str] = []
+    for line in (lst.stdout or "").splitlines():
+        s = line.strip()
+        if not s or s.startswith("Listing") or s.startswith("Listeleniyor"):
+            continue
+        if "/" in s:
+            packages.append(s)
+    combined = ((upd.stderr or "") + "\n" + (lst.stderr or "")).strip()
+    return _emit(
+        {
+            "ok": upd.returncode == 0 and lst.returncode == 0,
+            "mode": "check",
+            "count": len(packages),
+            "packages": packages[:50],
+            "reboot_required": _is_reboot_required(),
+            "output": _clip(combined),
+        },
+        0 if (upd.returncode == 0 and lst.returncode == 0) else 1,
+    )
+
+
+def cmd_upgrade() -> int:
+    env = _apt_env()
+    subprocess.run(
+        ["apt-get", "update", "-qq"],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env=env,
+        stdin=subprocess.DEVNULL,
+    )
+    res = subprocess.run(
+        [
+            "apt-get",
+            "-y",
+            "-o",
+            "Dpkg::Options::=--force-confdef",
+            "-o",
+            "Dpkg::Options::=--force-confold",
+            "upgrade",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=600,
+        env=env,
+        stdin=subprocess.DEVNULL,
+    )
+    out = ((res.stdout or "") + "\n" + (res.stderr or "")).strip()
+    return _emit(
+        {
+            "ok": res.returncode == 0,
+            "mode": "upgrade",
+            "exit_code": res.returncode,
+            "count": 0 if res.returncode == 0 else None,
+            "packages": [] if res.returncode == 0 else None,
+            "reboot_required": _is_reboot_required(),
+            "output": _clip(out),
+        },
+        0 if res.returncode == 0 else 1,
+    )
+
+
+def cmd_packages(mode: str, raw_args: list[str]) -> int:
+    try:
+        pkgs = validate_packages(raw_args)
+    except ValueError as exc:
+        return _emit({"ok": False, "mode": mode, "exit_code": 2, "output": str(exc)}, 2)
+
+    env = _apt_env()
+    if mode == "install":
+        subprocess.run(
+            ["apt-get", "update", "-qq"],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            env=env,
+            stdin=subprocess.DEVNULL,
+        )
+        apt_cmd = [
+            "apt-get",
+            "install",
+            "-y",
+            "-o",
+            "Dpkg::Options::=--force-confdef",
+            "-o",
+            "Dpkg::Options::=--force-confold",
+            "--",
+            *pkgs,
+        ]
+    else:
+        apt_cmd = ["apt-get", "remove", "-y", "--", *pkgs]
+
+    res = subprocess.run(
+        apt_cmd,
+        capture_output=True,
+        text=True,
+        timeout=600,
+        env=env,
+        stdin=subprocess.DEVNULL,
+    )
+    out = ((res.stdout or "") + "\n" + (res.stderr or "")).strip()
+    return _emit(
+        {
+            "ok": res.returncode == 0,
+            "mode": mode,
+            "packages": pkgs,
+            "exit_code": res.returncode,
+            "reboot_required": _is_reboot_required(),
+            "output": _clip(out),
+        },
+        0 if res.returncode == 0 else 1,
+    )
+
+
+def cmd_reboot() -> int:
+    for bin_path in ("/bin/systemctl", "/usr/bin/systemctl"):
+        if os.path.exists(bin_path):
+            res = subprocess.run(
+                [bin_path, "reboot"],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                stdin=subprocess.DEVNULL,
+            )
+            return _emit(
+                {"ok": res.returncode == 0, "mode": "reboot", "exit_code": res.returncode, "output": res.stderr or "Yeniden başlatma tetiklendi."},
+                0 if res.returncode == 0 else 1,
+            )
+    res = subprocess.run(
+        ["/sbin/reboot"],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        stdin=subprocess.DEVNULL,
+    )
+    return _emit(
+        {"ok": res.returncode == 0, "mode": "reboot", "exit_code": res.returncode, "output": res.stderr or "Yeniden başlatma tetiklendi."},
+        0 if res.returncode == 0 else 1,
+    )
+
+
+def main() -> int:
+    if len(sys.argv) < 2:
+        return _emit({"ok": False, "exit_code": 2, "output": "Alt komut gerekli (check|upgrade|install|remove|reboot)."}, 2)
+
+    subcmd = sys.argv[1].strip().lower()
+    if subcmd == "check" and len(sys.argv) == 2:
+        return cmd_check()
+    if subcmd == "upgrade" and len(sys.argv) == 2:
+        return cmd_upgrade()
+    if subcmd in ("install", "remove"):
+        return cmd_packages(subcmd, sys.argv[2:])
+    if subcmd == "reboot" and len(sys.argv) == 2:
+        return cmd_reboot()
+
+    return _emit({"ok": False, "exit_code": 2, "output": f"İzin verilmeyen alt komut: {subcmd}"}, 2)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -44,9 +44,31 @@ from PyQt6.QtWidgets import (
 APP_NAME = "Tahta Kilit"
 APP_SUBTITLE = "Etkileşimli Tahta Kilit Uygulaması"
 DEVELOPER_NAME = "MERCAN ROBOTİK"
-APP_VERSION = "v0.11.0"
+APP_VERSION = "v0.12.0"
 DEFAULT_SCHOOL_NAME = "T.C. MİLLÎ EĞİTİM BAKANLIĞI — ETKİLEŞİMLİ TAHTA SİSTEMİ"
 DEFAULT_TEACHER_PIN = "1234"
+
+SAFE_APT_PACKAGE_RE = re.compile(r"^[a-z0-9][a-z0-9+.\-]{0,63}$")
+DANGEROUS_CMD_PATTERNS = [
+    re.compile(r"\brm\s+-[a-zA-Z]*r[a-zA-Z]*f|\brm\s+-[a-zA-Z]*f[a-zA-Z]*r", re.IGNORECASE),
+    re.compile(r"\bmkfs(\.[a-z0-9]+)?\b", re.IGNORECASE),
+    re.compile(r"\bdd\s+if=", re.IGNORECASE),
+    re.compile(r":\(\)\s*\{"),
+    re.compile(r"/etc/shadow|/etc/sudoers", re.IGNORECASE),
+    re.compile(r"\bchmod\s+-R\s+777\s+/|\bchown\s+-R\s+.*\s+/\s*$", re.IGNORECASE),
+    re.compile(r">\s*/dev/(sd|nvme|hd|vd|mmcblk)", re.IGNORECASE),
+    re.compile(r"(curl|wget)\b.*\|\s*(ba)?sh\b", re.IGNORECASE),
+    re.compile(r"\b(sudo|su|passwd|visudo|chpasswd)\b", re.IGNORECASE),
+    re.compile(r"\b(shutdown|poweroff|halt)\b|\binit\s+[06]\b", re.IGNORECASE),
+]
+
+
+def is_dangerous_command(cmd: str) -> bool:
+    """Tehlikeli sistem/kabuk komutlarını istemci tarafında da engeller."""
+    text = (cmd or "").strip()
+    if not text:
+        return True
+    return any(pat.search(text) for pat in DANGEROUS_CMD_PATTERNS)
 
 # Platforma duyarlı kalıcı ayar dizinleri
 if sys.platform == "win32":
@@ -526,6 +548,16 @@ class WebSocketClientThread(QThread):
                 return True
             except Exception as e:
                 print(f"[WS] Durum gonderme hatasi: {e}")
+        return False
+
+    def send_json_payload(self, data: dict) -> bool:
+        """Sunucuya genel amaçlı JSON WebSocket mesajı gönderir."""
+        if self.ws and self.loop and self.loop.is_running():
+            try:
+                asyncio.run_coroutine_threadsafe(self.ws.send(json.dumps(data, ensure_ascii=False)), self.loop)
+                return True
+            except Exception as e:
+                print(f"[WS] Mesaj gonderme hatasi: {e}")
         return False
 
     def stop(self):
@@ -1642,6 +1674,212 @@ class UpdateWorkerThread(QThread):
             if "timed out" in err or "urlopen error" in err:
                 err = "İnternet bağlantısı kurulamadı. Lütfen tahtanın internetini kontrol edin."
             self.failed_error.emit(err)
+
+
+class PardusUpdateThread(QThread):
+    """Pardus APT kontrol, güncelleme ve paket kurma/kaldırma işlerini arka planda yürütür."""
+    status_ready = pyqtSignal(dict)
+
+    def __init__(self, mode: str, packages: list = None):
+        super().__init__()
+        self.mode = (mode or "check").strip().lower()
+        self.packages = [str(p).strip().lower() for p in (packages or []) if str(p).strip()]
+
+    def run(self):
+        if sys.platform == "win32":
+            self.status_ready.emit({
+                "state": "error",
+                "mode": self.mode,
+                "count": 0,
+                "packages": [],
+                "reboot_required": False,
+                "ok": False,
+                "output": "Pardus APT modülü yalnızca Linux/Pardus akıllı tahtalarda çalışır.",
+            })
+            return
+
+        helper = "/usr/local/bin/tahta-kilit-pardus-update"
+        if not os.path.exists(helper):
+            self.status_ready.emit({
+                "state": "error",
+                "mode": self.mode,
+                "count": 0,
+                "packages": [],
+                "reboot_required": False,
+                "ok": False,
+                "output": "Root yardımcı betiği bulunamadı (/usr/local/bin/tahta-kilit-pardus-update). Lütfen .deb v0.12.0 kurunuz.",
+            })
+            return
+
+        if self.mode in ("install", "remove"):
+            if not self.packages or any(not SAFE_APT_PACKAGE_RE.match(p) for p in self.packages):
+                self.status_ready.emit({
+                    "state": "error",
+                    "mode": self.mode,
+                    "count": 0,
+                    "packages": [],
+                    "reboot_required": False,
+                    "ok": False,
+                    "output": "Geçersiz paket adı reddedildi.",
+                })
+                return
+            cmd = ["sudo", "-n", helper, self.mode, *self.packages]
+            timeout_sec = 600
+        elif self.mode in ("check", "upgrade"):
+            cmd = ["sudo", "-n", helper, self.mode]
+            timeout_sec = 600 if self.mode == "upgrade" else 150
+        else:
+            self.status_ready.emit({
+                "state": "error",
+                "mode": self.mode,
+                "ok": False,
+                "output": f"Bilinmeyen Pardus işlem modu: {self.mode}",
+            })
+            return
+
+        try:
+            res = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=timeout_sec,
+                stdin=subprocess.DEVNULL,
+            )
+            raw_out = (res.stdout or "").strip()
+            parsed = {}
+            if raw_out:
+                try:
+                    parsed = json.loads(raw_out.splitlines()[-1])
+                except Exception:
+                    parsed = {}
+            ok = bool(parsed.get("ok", res.returncode == 0))
+            state = "done" if ok else "error"
+            self.status_ready.emit({
+                "state": state,
+                "mode": self.mode,
+                "ok": ok,
+                "count": parsed.get("count", 0),
+                "packages": parsed.get("packages") or [],
+                "reboot_required": bool(parsed.get("reboot_required", False)),
+                "output": (parsed.get("output") or res.stderr or raw_out or ("Tamamlandı" if ok else "İşlem başarısız"))[:4000],
+            })
+        except subprocess.TimeoutExpired:
+            self.status_ready.emit({
+                "state": "error",
+                "mode": self.mode,
+                "ok": False,
+                "output": f"Pardus {self.mode} işlemi zaman aşımına uğradı ({timeout_sec} sn).",
+            })
+        except Exception as exc:
+            self.status_ready.emit({
+                "state": "error",
+                "mode": self.mode,
+                "ok": False,
+                "output": f"Pardus işlem hatası: {exc}",
+            })
+
+
+class RemoteExecThread(QThread):
+    """Tek tahtada hazır güvenli sistem komutlarını veya normal yetkili serbest komutu yürütür."""
+    result_ready = pyqtSignal(dict)
+
+    def __init__(self, request_id: str, preset: str = "", command: str = ""):
+        super().__init__()
+        self.request_id = request_id
+        self.preset = (preset or "").strip()
+        self.command = (command or "").strip()
+
+    @staticmethod
+    def _clip(txt: str, limit: int = 16000) -> str:
+        if not txt:
+            return ""
+        if len(txt) <= limit:
+            return txt
+        return txt[:limit] + "\n...(çıktı 16 KB ile sınırlandı)..."
+
+    def run(self):
+        t0 = time.time()
+        stdout_s = ""
+        stderr_s = ""
+        exit_code = 1
+
+        try:
+            if self.preset == "reboot":
+                if sys.platform == "win32":
+                    stderr_s = "Yeniden başlatma komutu yalnızca Pardus Linux tahtalarda çalışır."
+                    exit_code = 1
+                else:
+                    res = subprocess.run(
+                        ["sudo", "-n", "/usr/local/bin/tahta-kilit-pardus-update", "reboot"],
+                        capture_output=True,
+                        text=True,
+                        timeout=15,
+                        stdin=subprocess.DEVNULL,
+                    )
+                    stdout_s = res.stdout or "Tahta yeniden başlatılıyor..."
+                    stderr_s = res.stderr or ""
+                    exit_code = res.returncode
+            elif self.preset:
+                preset_map = {
+                    "disk": ["df", "-h"],
+                    "memory": ["/bin/sh", "-c", "free -h && echo '---' && uptime"],
+                    "network": ["ip", "-br", "a"],
+                    "os_info": ["cat", "/etc/os-release"],
+                    "service_status": ["systemctl", "--user", "status", "tahta-kilit.service", "--no-pager"],
+                }
+                if sys.platform == "win32":
+                    stdout_s = f"[Windows Önizleme] Hazır komut: {self.preset}"
+                    exit_code = 0
+                elif self.preset in preset_map:
+                    res = subprocess.run(
+                        preset_map[self.preset],
+                        capture_output=True,
+                        text=True,
+                        timeout=20,
+                        stdin=subprocess.DEVNULL,
+                    )
+                    stdout_s = res.stdout or ""
+                    stderr_s = res.stderr or ""
+                    exit_code = res.returncode
+                else:
+                    stderr_s = f"Bilinmeyen hazır komut: {self.preset}"
+                    exit_code = 2
+            elif self.command:
+                if len(self.command) > 256 or is_dangerous_command(self.command):
+                    stderr_s = "Bu komut tahta güvenlik politikası tarafından reddedildi!"
+                    exit_code = 126
+                elif sys.platform == "win32":
+                    stderr_s = "Uzaktan serbest uçbirim yalnızca Linux/Pardus akıllı tahtalarda çalışır."
+                    exit_code = 1
+                else:
+                    res = subprocess.run(
+                        ["/bin/bash", "-c", self.command],
+                        capture_output=True,
+                        text=True,
+                        timeout=20,
+                        stdin=subprocess.DEVNULL,
+                    )
+                    stdout_s = res.stdout or ""
+                    stderr_s = res.stderr or ""
+                    exit_code = res.returncode
+            else:
+                stderr_s = "Çalıştırılacak komut boş."
+                exit_code = 2
+        except subprocess.TimeoutExpired:
+            stderr_s = "Komut 20 saniye zaman aşımına uğradı."
+            exit_code = 124
+        except Exception as exc:
+            stderr_s = f"Komut çalıştırma hatası: {exc}"
+            exit_code = 1
+
+        self.result_ready.emit({
+            "action": "remote_exec_result",
+            "request_id": self.request_id,
+            "stdout": self._clip(stdout_s),
+            "stderr": self._clip(stderr_s),
+            "exit_code": int(exit_code),
+            "duration_ms": int((time.time() - t0) * 1000),
+        })
 
 
 # -------------------------------------------------------------
@@ -4187,6 +4425,59 @@ class LockScreenWindow(QMainWindow):
             self.clear_announcements()
         elif action == "receive_file":
             self.start_file_receive(data)
+        elif action == "pardus_check_updates":
+            self.start_pardus_task("check")
+        elif action == "pardus_run_upgrade":
+            self.start_pardus_task("upgrade")
+        elif action == "pardus_manage_packages":
+            op = str(data.get("operation", "install")).strip().lower()
+            pkgs = data.get("packages") or []
+            if op in ("install", "remove") and isinstance(pkgs, list):
+                self.start_pardus_task(op, pkgs)
+        elif action == "remote_exec":
+            req_id = str(data.get("request_id", "")).strip()
+            preset = str(data.get("preset") or "").strip()
+            command = str(data.get("command") or "").strip()
+            if req_id:
+                self.start_remote_exec(req_id, preset=preset, command=command)
+
+    def start_pardus_task(self, mode: str, packages: list = None):
+        """Pardus APT kontrol/güncelleme/paket işini arka planda başlatır."""
+        if getattr(self, "pardus_worker", None) and self.pardus_worker.isRunning():
+            return
+        if getattr(self, "ws_thread", None):
+            self.ws_thread.send_json_payload({
+                "action": "pardus_update_status",
+                "state": "checking" if mode == "check" else "upgrading",
+                "mode": mode,
+            })
+        self.pardus_worker = PardusUpdateThread(mode=mode, packages=packages or [])
+        self.pardus_worker.status_ready.connect(self._on_pardus_task_done)
+        self.pardus_worker.start()
+
+    def _on_pardus_task_done(self, status_payload: dict):
+        payload = {"action": "pardus_update_status"}
+        payload.update(status_payload or {})
+        if getattr(self, "ws_thread", None):
+            self.ws_thread.send_json_payload(payload)
+
+    def start_remote_exec(self, request_id: str, preset: str = "", command: str = ""):
+        """Sunucudan gelen tekil uçbirim komutunu arka planda yürütür."""
+        worker = RemoteExecThread(request_id=request_id, preset=preset, command=command)
+        if not hasattr(self, "_exec_workers"):
+            self._exec_workers = []
+        self._exec_workers.append(worker)
+
+        def _done(res: dict):
+            if getattr(self, "ws_thread", None):
+                self.ws_thread.send_json_payload(res)
+            try:
+                self._exec_workers.remove(worker)
+            except ValueError:
+                pass
+
+        worker.result_ready.connect(_done)
+        worker.start()
 
     # -------------------------------------------------------------
     # 🔄 Merkezi Uzaktan & Otomatik Güncelleme Kontrolü

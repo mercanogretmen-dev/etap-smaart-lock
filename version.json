@@ -1,12 +1,12 @@
 {
-  "version": "v0.11.0",
+  "version": "v0.12.0",
   "app_name": "Tahta Kilit",
-  "release_date": "2026-12-16",
-  "description": "Faz 3 Güvenlik Sertleştirme: Pardus Dosya İzni Kilidi (chmod 777/666 kaldırıldı), Yerel Yönetici Ekranlarına Kaba Kuvvet Engeli, Kendini Dirilten systemd Watchdog, DontVTSwitch, Güvenli subprocess ve Güvenlik Olay Günlüğü (Audit Log).",
+  "release_date": "2026-12-17",
+  "description": "Pardus Sistem Güncelleme Modülü, 2FA Korumalı Güvenli Program Kurucu (APT install/remove) ve 5 Katmanlı Uzaktan Uçbirim Modülü (REMOTE_EXEC_PIN + 4 Haneli TOTP).",
   "changelog": [
-    "kur_pardus.sh, build_deb_package.py ve save_config() içinde chmod 777/666 kaldırıldı; /opt/etap-smartlock ve /etc/etap-smartlock/config.ini yalnızca root tarafından yazılabilir hale getirildi (640/600).",
-    "Tahtadaki Ayarlar ve Ctrl+Shift+Q yönetici doğrulama pencerelerine LocalLockoutGuard (3 hata: 30 sn, 5 hata: 180 sn) kaba kuvvet koruması eklendi.",
-    "Pardus kurulumuna kendini dirilten systemd kullanıcı servisi (Restart=always, RestartSec=2) ve Xorg DontVTSwitch konsol kaçış koruması eklendi; kilit_ekrani.py içindeki os.system çağrıları güvenli subprocess çağrılarına geçirildi.",
-    "Sunucuya yapılandırılmış SecurityAuditLogger (audit.log) ve yetkili GET /api/admin/audit-logs uç noktası eklendi."
+    "Tekil veya tüm tahtalarda Pardus APT güncelleme kontrolü (check) ve etkileşimsiz güncelleme (upgrade) eklendi.",
+    "Doğrulanmış paket adlarıyla (1-10 adet, enjeksiyon korumalı) tek tahta veya tüm okul için root yetkili Program Kurucu / Kaldırıcı eklendi.",
+    "Varsayılan kapalı (ENABLE_REMOTE_EXEC=false), REMOTE_EXEC_PIN + 4 haneli TOTP ile 5 dakikalık X-Exec-Token alan, hazır güvenli komut şablonlu ve yıkıcı komut engelli tekil Uzaktan Uçbirim modülü eklendi.",
+    "Root korumalı tahta-kilit-pardus-update yardımcısı ve kısıtlı /etc/sudoers.d/tahta-kilit izni kurulum betiğine ve .deb paketine eklendi."
   ]
 }

@@ -80,6 +80,17 @@ Bu belge, **ETAP Akıllı Kilit & Mobil Yönetim Sistemi** üzerinde bugüne kad
 
 ---
 
+## ✅ 4.1. Faz 4: Pardus Güncelleme, Güvenli Program Kurucu & 2FA Uzaktan Uçbirim (`v0.12.0` — Tamamlandı)
+
+| Durum | Güvenlik Önlemi | Ne İşe Yarar? (Anlaşılır Açıklama) | İlgili Dosya / Alan |
+| :---: | :--- | :--- | :--- |
+| ✅ Yapıldı | **Varsayılan Kapalı Uçbirim Politikası (`ENABLE_REMOTE_EXEC`)** | Uzaktan Uçbirim ve Program Kurucu Render üzerinde açıkça açılmadıkça (`ENABLE_REMOTE_EXEC=true`) tamamen kilitlidir (`HTTP 403`). | `server/config.py`, `server/main.py` |
+| ✅ Yapıldı | **2. Seviye Süper Şifre + 4 Haneli TOTP Kilidi (`X-Exec-Token`)** | İdare oturumu tek başına yetmez; uçbirim veya program kurmak için ayrı `REMOTE_EXEC_PIN` + anlık 4 haneli TOTP doğrulamasıyla 5 dakikalık geçici bilet (`X-Exec-Token`) gerekir (brute-force kilitli). | `server/main.py`, `server/static/app.js` |
+| ✅ Yapıldı | **Beyaz Listeli Root APT Yardımcıları (`tahta-kilit-pardus-update`)** | Pardus güncellemeleri, `install/remove` paket kurulumu (sıkı paket adı regex doğrulaması) ve yeniden başlatma sabit parametreli `root` betiğinden geçer; serbest uçbirim ise yalnızca normal kullanıcı yetkisiyle tek tahtada çalışır. | `client-tahta/tahta-kilit-pardus-update`, `kur_pardus.sh`, `build_deb_package.py` |
+| ✅ Yapıldı | **Yıkıcı Komut Engeli & 16 KB / 20 sn Sınırı** | `rm -rf /`, `mkfs`, `dd if=`, `sudo`, `su`, `passwd`, `curl \| sh` gibi tehlikeli kalıplar hem sunucu hem tahta tarafında reddedilir; tüm işlemler `SecurityAuditLogger` ile loglanır. | `server/main.py`, `client-tahta/kilit_ekrani.py` |
+
+---
+
 ## ⚙️ 5. Operasyonel & Yayın Kontrol Listesi (Render / GitHub / Okul)
 
 | Durum | Yapılacak İşlem | Ne İşe Yarar? (Anlaşılır Açıklama) | Nereden Yapılır? |

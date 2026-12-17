@@ -95,11 +95,69 @@ logger = logging.getLogger("ETAP-Server")
 _enable_docs = getattr(config, "ENABLE_API_DOCS", False)
 app = FastAPI(
     title="ETAP Akıllı Kilit & Mobil Yönetim Sistemi",
-    version="0.11.0",
+    version="0.12.0",
     docs_url="/docs" if _enable_docs else None,
     redoc_url="/redoc" if _enable_docs else None,
     openapi_url="/openapi.json" if _enable_docs else None,
 )
+
+SAFE_APT_PACKAGE_RE = re.compile(r"^[a-z0-9][a-z0-9+.\-]{0,63}$")
+
+DANGEROUS_CMD_PATTERNS = [
+    re.compile(r"\brm\s+-[a-zA-Z]*r[a-zA-Z]*f|\brm\s+-[a-zA-Z]*f[a-zA-Z]*r", re.IGNORECASE),
+    re.compile(r"\bmkfs(\.[a-z0-9]+)?\b", re.IGNORECASE),
+    re.compile(r"\bdd\s+if=", re.IGNORECASE),
+    re.compile(r":\(\)\s*\{"),
+    re.compile(r"/etc/shadow|/etc/sudoers", re.IGNORECASE),
+    re.compile(r"\bchmod\s+-R\s+777\s+/|\bchown\s+-R\s+.*\s+/\s*$", re.IGNORECASE),
+    re.compile(r">\s*/dev/(sd|nvme|hd|vd|mmcblk)", re.IGNORECASE),
+    re.compile(r"(curl|wget)\b.*\|\s*(ba)?sh\b", re.IGNORECASE),
+    re.compile(r"\b(sudo|su|passwd|visudo|chpasswd)\b", re.IGNORECASE),
+    re.compile(r"\b(shutdown|poweroff|halt)\b|\binit\s+[06]\b", re.IGNORECASE),
+]
+
+REMOTE_EXEC_PRESETS = {
+    "disk": {"label": "💾 Disk Kullanımı", "desc": "df -h"},
+    "memory": {"label": "🧠 RAM & CPU", "desc": "free -h && uptime"},
+    "network": {"label": "🌐 Ağ & IP Bilgisi", "desc": "ip -br a"},
+    "os_info": {"label": "🐧 Pardus Sürümü", "desc": "cat /etc/os-release"},
+    "service_status": {"label": "🛡️ Kilit Servis Durumu", "desc": "systemctl --user status tahta-kilit.service"},
+    "reboot": {"label": "🔄 Tahtayı Yeniden Başlat", "desc": "Root yardımcısı ile güvenli yeniden başlatma"},
+}
+
+
+def validate_package_list(raw_packages) -> List[str]:
+    """Pardus APT paket adlarını enjeksiyona karşı doğrular (1-10 adet)."""
+    if isinstance(raw_packages, str):
+        tokens = [t.strip() for t in re.split(r"[\s,]+", raw_packages) if t.strip()]
+    elif isinstance(raw_packages, list):
+        tokens = [str(t).strip() for t in raw_packages if str(t).strip()]
+    else:
+        tokens = []
+
+    if not tokens or len(tokens) > 10:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="En az 1, en fazla 10 geçerli paket adı giriniz!"
+        )
+    cleaned: List[str] = []
+    for pkg in tokens:
+        low = pkg.lower()
+        if not SAFE_APT_PACKAGE_RE.match(low):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Geçersiz veya güvensiz paket adı: '{pkg}'"
+            )
+        if low not in cleaned:
+            cleaned.append(low)
+    return cleaned
+
+
+def is_dangerous_command(cmd: str) -> bool:
+    text = (cmd or "").strip()
+    if not text:
+        return True
+    return any(pat.search(text) for pat in DANGEROUS_CMD_PATTERNS)
 
 # CORS izinleri (ALLOWED_ORIGINS ortam değişkeni ile sınırlandırılabilir)
 _raw_origins = getattr(config, "ALLOWED_ORIGINS", "*").strip()
@@ -353,6 +411,10 @@ class BoardConnectionManager:
         self.load_settings()
         # Bekleyen ekran görüntüsü yanıtları (request_id -> asyncio.Future)
         self.pending_screenshots: Dict[str, asyncio.Future] = {}
+        # Bekleyen uzaktan uçbirim yanıtları (request_id -> asyncio.Future)
+        self.pending_execs: Dict[str, asyncio.Future] = {}
+        # Tahta bazlı son Pardus APT güncelleme/paket durumu (board_id -> dict)
+        self.board_pardus_info: Dict[str, dict] = {}
         # Sunucuda tutulan aktif duyuru (yeni bağlanan tahtalara da iletilir)
         self.active_announcement: Optional[dict] = None
         # Geçici olarak masaüstüne gönderilen dosyalar (file_id -> metadata)
@@ -525,6 +587,7 @@ class BoardConnectionManager:
                 self.board_versions.pop(board_id, None)
                 self.board_update_msg.pop(board_id, None)
                 self.board_ips.pop(board_id, None)
+                self.board_pardus_info.pop(board_id, None)
                 logger.info(f"🔴 Tahta ayrıldı ve listeden temizlendi: [{board_id}]")
             else:
                 logger.info(f"ℹ️ [{board_id}] için eski bir soket kapandı, mevcut aktif soket korunuyor.")
@@ -581,7 +644,8 @@ class BoardConnectionManager:
                 "online": b_id in self.active_connections,
                 "last_seen": int(self.board_last_seen.get(b_id, time.time())),
                 "version": self.board_versions.get(b_id, ""),
-                "update_msg": self.board_update_msg.get(b_id, "")
+                "update_msg": self.board_update_msg.get(b_id, ""),
+                "pardus_info": self.board_pardus_info.get(b_id, {}),
             })
         return boards
 
@@ -599,6 +663,7 @@ class BoardConnectionManager:
                 self.board_versions.pop(b_id, None)
                 self.board_update_msg.pop(b_id, None)
                 self.board_ips.pop(b_id, None)
+                self.board_pardus_info.pop(b_id, None)
                 removed += 1
         return removed
 
@@ -671,6 +736,89 @@ def revoke_admin_session_token(token: str):
         except ValueError:
             pass
     revoked_admin_tokens[clean] = exp_ts
+
+
+revoked_exec_tokens: Dict[str, float] = {}
+
+
+def _sign_exec_token_payload(payload_str: str) -> str:
+    exec_pin = getattr(config, "REMOTE_EXEC_PIN", "").strip()
+    key = f"{config.SECRET_SALT}:exec:{exec_pin}".encode("utf-8")
+    return hmac.new(key, payload_str.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def create_exec_session_token(ttl_seconds: Optional[int] = None) -> tuple:
+    """Uzaktan uçbirim ve paket kurulumu için kısa ömürlü (varsayılan 5 dk) 2FA oturum bileti üretir."""
+    ttl = ttl_seconds if ttl_seconds is not None else getattr(config, "EXEC_TOKEN_TTL_SECONDS", 300)
+    exp_ts = int(time.time()) + max(60, int(ttl))
+    nonce = secrets.token_urlsafe(12)
+    payload_str = f"{exp_ts}.{nonce}"
+    sig = _sign_exec_token_payload(payload_str)
+    return f"{payload_str}.{sig}", max(60, int(ttl))
+
+
+def extract_exec_token(request: Request) -> str:
+    return (request.headers.get("x-exec-token") or "").strip()
+
+
+def verify_exec_session_token(token: str) -> bool:
+    clean = (token or "").strip()
+    if not clean:
+        return False
+    now = time.time()
+    for t, exp in list(revoked_exec_tokens.items()):
+        if exp <= now:
+            revoked_exec_tokens.pop(t, None)
+    if clean in revoked_exec_tokens:
+        return False
+    parts = clean.split(".")
+    if len(parts) != 3:
+        return False
+    exp_str, nonce, sig = parts
+    try:
+        exp_ts = int(exp_str)
+    except ValueError:
+        return False
+    if exp_ts < now or not nonce:
+        return False
+    expected_sig = _sign_exec_token_payload(f"{exp_str}.{nonce}")
+    return hmac.compare_digest(sig, expected_sig)
+
+
+def revoke_exec_session_token(token: str):
+    clean = (token or "").strip()
+    if not clean:
+        return
+    exp_ts = time.time() + 600
+    parts = clean.split(".")
+    if len(parts) == 3:
+        try:
+            exp_ts = max(exp_ts, int(parts[0]))
+        except ValueError:
+            pass
+    revoked_exec_tokens[clean] = exp_ts
+
+
+def require_exec_auth(request: Request):
+    """Özellik açık mı + geçerli 5 dk imzalı X-Exec-Token var mı kontrol eder."""
+    if not getattr(config, "ENABLE_REMOTE_EXEC", False):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Uzaktan Uçbirim & Program Kurucu sunucu ayarlarından devre dışı (ENABLE_REMOTE_EXEC=false)."
+        )
+    if not getattr(config, "REMOTE_EXEC_PIN", "").strip():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Sunucuda REMOTE_EXEC_PIN ortam değişkeni tanımlı değil."
+        )
+    tok = extract_exec_token(request)
+    if tok and verify_exec_session_token(tok):
+        return
+    audit_logger.record("exec_auth_fail", get_client_ip(request), "Geçersiz veya süresi dolmuş X-Exec-Token", level="WARNING")
+    raise HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Uçbirim yetki süresi dolmuş veya geçersiz! Lütfen Uçbirim Şifresi + 4 haneli TOTP kodunu tekrar doğrulayın."
+    )
 
 
 def _raise_if_blocked(ip: str, scope: str):
@@ -897,6 +1045,28 @@ class ProvisionKeyRequest(BaseModel):
     sync_totp: bool = True
 
 
+class ExecUnlockRequest(BaseModel):
+    exec_pin: str
+    totp: str
+
+
+class PardusPackageRequest(BaseModel):
+    board_id: str
+    operation: str = "install"  # "install" | "remove"
+    packages: str
+
+
+class BulkPardusPackageRequest(BaseModel):
+    operation: str = "install"
+    packages: str
+
+
+class RemoteExecRequest(BaseModel):
+    board_id: str
+    preset: Optional[str] = None
+    command: Optional[str] = None
+
+
 # -------------------------------------------------------------
 # 🔐 RFC 6238 Kriptografik TOTP & İmzalı QR Doğrulama Yardımcıları
 # -------------------------------------------------------------
@@ -1098,6 +1268,26 @@ async def websocket_board_endpoint(websocket: WebSocket, board_id: str, name: Op
                     req_id = msg.get("request_id")
                     if req_id and req_id in manager.pending_screenshots:
                         future = manager.pending_screenshots.pop(req_id, None)
+                        if future and not future.done():
+                            future.set_result(msg)
+                elif action == "pardus_update_status":
+                    raw_pkgs = msg.get("packages")
+                    pkgs_list = [str(p)[:180] for p in raw_pkgs[:50]] if isinstance(raw_pkgs, list) else []
+                    raw_count = msg.get("count")
+                    manager.board_pardus_info[board_id] = {
+                        "state": str(msg.get("state", "idle"))[:40],
+                        "mode": str(msg.get("mode", ""))[:20],
+                        "count": int(raw_count) if isinstance(raw_count, int) else len(pkgs_list),
+                        "packages": pkgs_list,
+                        "reboot_required": bool(msg.get("reboot_required", False)),
+                        "output": str(msg.get("output", ""))[:4000],
+                        "ok": msg.get("ok"),
+                        "updated_at": int(time.time()),
+                    }
+                elif action == "remote_exec_result":
+                    req_id = msg.get("request_id")
+                    if req_id and req_id in manager.pending_execs:
+                        future = manager.pending_execs.pop(req_id, None)
                         if future and not future.done():
                             future.set_result(msg)
                 elif action == "ping":
@@ -1422,10 +1612,13 @@ async def verify_admin_login(req: AdminVerifyRequest, request: Request):
 
 @app.post("/api/admin/logout")
 async def logout_admin_session(request: Request):
-    """Mevcut idare oturum biletini sunucuda iptal eder"""
+    """Mevcut idare ve varsa uçbirim oturum biletlerini sunucuda iptal eder"""
     token = extract_admin_token(request)
     if token:
         revoke_admin_session_token(token)
+    exec_tok = extract_exec_token(request)
+    if exec_tok:
+        revoke_exec_session_token(exec_tok)
     return {
         "success": True,
         "message": "İdare oturumu güvenli şekilde sonlandırıldı."
@@ -1728,6 +1921,287 @@ async def update_single_board(req: BoardUpdateRequest, request: Request):
         "board_id": target_id,
         "message": f"'{manager.board_names.get(target_id, target_id)}' tahtasına uzaktan güncelleme komutu gönderildi! 🔄"
     }
+
+
+# -------------------------------------------------------------
+# 🐧 Pardus Sistem Güncelleme, Güvenli Program Kurucu & 2FA Uçbirim
+# -------------------------------------------------------------
+@app.post("/api/board/pardus-updates/check")
+async def check_single_board_pardus_updates(req: BoardUpdateRequest, request: Request):
+    """Seçili tek bir tahtada Pardus APT güncelleme kontrolü başlatır."""
+    require_admin_auth(request, req.admin_pin)
+    target_id = manager.find_board(req.board_id)
+    if not target_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"'{req.board_id}' tahtası şu anda çevrimdışı.")
+
+    sent = await manager.send_to_board(target_id, {"action": "pardus_check_updates", "timestamp": time.time()})
+    if not sent:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Tahtaya kontrol komutu iletilemedi.")
+
+    prev = manager.board_pardus_info.get(target_id, {})
+    manager.board_pardus_info[target_id] = {**prev, "state": "checking", "mode": "check", "updated_at": int(time.time())}
+    return {
+        "success": True,
+        "board_id": target_id,
+        "message": f"'{manager.board_names.get(target_id, target_id)}' tahtasında Pardus güncelleme kontrolü başlatıldı 📦"
+    }
+
+
+@app.post("/api/bulk/pardus-updates/check")
+async def check_bulk_pardus_updates(request: Request, req: Optional[BulkActionRequest] = Body(default=None)):
+    """Bağlı tüm tahtalarda Pardus APT güncelleme kontrolü başlatır."""
+    require_admin_auth(request, req.admin_pin if req else None)
+    count = await manager.broadcast_all({"action": "pardus_check_updates", "timestamp": time.time()})
+    now_ts = int(time.time())
+    for b_id in list(manager.active_connections.keys()):
+        prev = manager.board_pardus_info.get(b_id, {})
+        manager.board_pardus_info[b_id] = {**prev, "state": "checking", "mode": "check", "updated_at": now_ts}
+    return {
+        "success": True,
+        "count": count,
+        "message": f"Bağlı {count} tahtada Pardus güncelleme kontrolü başlatıldı 📦"
+    }
+
+
+@app.post("/api/board/pardus-updates/upgrade")
+async def upgrade_single_board_pardus(req: BoardUpdateRequest, request: Request):
+    """Seçili tek bir tahtada Pardus sistem güncellemelerini arka planda uygular."""
+    require_admin_auth(request, req.admin_pin)
+    target_id = manager.find_board(req.board_id)
+    if not target_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"'{req.board_id}' tahtası şu anda çevrimdışı.")
+
+    sent = await manager.send_to_board(target_id, {"action": "pardus_run_upgrade", "timestamp": time.time()})
+    if not sent:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Tahtaya güncelleme komutu iletilemedi.")
+
+    prev = manager.board_pardus_info.get(target_id, {})
+    manager.board_pardus_info[target_id] = {**prev, "state": "upgrading", "mode": "upgrade", "updated_at": int(time.time())}
+    audit_logger.record("pardus_upgrade", get_client_ip(request), f"board={target_id}")
+    return {
+        "success": True,
+        "board_id": target_id,
+        "message": f"'{manager.board_names.get(target_id, target_id)}' tahtasında Pardus güncellemeleri başlatıldı ⬆️"
+    }
+
+
+@app.post("/api/bulk/pardus-updates/upgrade")
+async def upgrade_bulk_pardus(request: Request, req: Optional[BulkActionRequest] = Body(default=None)):
+    """Bağlı tüm tahtalarda Pardus sistem güncellemelerini başlatır."""
+    require_admin_auth(request, req.admin_pin if req else None)
+    count = await manager.broadcast_all({"action": "pardus_run_upgrade", "timestamp": time.time()})
+    now_ts = int(time.time())
+    for b_id in list(manager.active_connections.keys()):
+        prev = manager.board_pardus_info.get(b_id, {})
+        manager.board_pardus_info[b_id] = {**prev, "state": "upgrading", "mode": "upgrade", "updated_at": now_ts}
+    audit_logger.record("pardus_upgrade_bulk", get_client_ip(request), f"count={count}")
+    return {
+        "success": True,
+        "count": count,
+        "message": f"Bağlı {count} tahtada Pardus sistem güncellemesi başlatıldı ⬆️"
+    }
+
+
+@app.get("/api/admin/exec/status")
+async def get_remote_exec_status(request: Request):
+    """Uzaktan uçbirim ve paket kurucu politikasının durumunu ve hazır komut listesini döner."""
+    require_admin_auth(request)
+    exec_tok = extract_exec_token(request)
+    presets = [
+        {"id": k, "label": v["label"], "desc": v["desc"]}
+        for k, v in REMOTE_EXEC_PRESETS.items()
+    ]
+    return {
+        "success": True,
+        "enabled": bool(getattr(config, "ENABLE_REMOTE_EXEC", False)),
+        "pin_configured": bool(getattr(config, "REMOTE_EXEC_PIN", "").strip()),
+        "ttl_seconds": int(getattr(config, "EXEC_TOKEN_TTL_SECONDS", 300)),
+        "unlocked": bool(exec_tok and verify_exec_session_token(exec_tok)),
+        "presets": presets,
+    }
+
+
+@app.post("/api/admin/exec/unlock")
+async def unlock_remote_exec(req: ExecUnlockRequest, request: Request):
+    """REMOTE_EXEC_PIN + anlık 4 haneli TOTP doğrulayarak 5 dakikalık X-Exec-Token verir."""
+    require_admin_auth(request)
+    if not getattr(config, "ENABLE_REMOTE_EXEC", False):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Uzaktan Uçbirim & Program Kurucu kapalı (ENABLE_REMOTE_EXEC=false)."
+        )
+    expected_pin = getattr(config, "REMOTE_EXEC_PIN", "").strip()
+    if not expected_pin:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Sunucuda REMOTE_EXEC_PIN ortam değişkeni tanımlı değil."
+        )
+
+    ip = get_client_ip(request)
+    _raise_if_blocked(ip, "exec_unlock")
+
+    entered_pin = (req.exec_pin or "").strip()
+    entered_totp = (req.totp or "").strip()
+    pin_ok = bool(entered_pin) and hmac.compare_digest(entered_pin, expected_pin)
+    totp_ok = verify_totp_code(entered_totp, get_totp_secret())
+
+    if not (pin_ok and totp_ok):
+        lock_sec = rate_limiter.record_failure(ip, "exec_unlock")
+        audit_logger.record("exec_unlock_fail", ip, "Hatalı Uçbirim şifresi veya TOTP kodu", level="WARNING")
+        if lock_sec:
+            audit_logger.record("rate_limit_blocked", ip, "scope=exec_unlock", level="WARNING")
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Çok fazla hatalı uçbirim doğrulama denemesi! 5 dakika bekleyiniz.",
+                headers={"Retry-After": str(lock_sec)},
+            )
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Hatalı Uçbirim Şifresi veya 4 haneli TOTP kodu!"
+        )
+
+    rate_limiter.record_success(ip, "exec_unlock")
+    tok, ttl = create_exec_session_token()
+    audit_logger.record("exec_unlock_success", ip, f"5 dk uçbirim yetkisi açıldı (ttl={ttl}s)")
+    return {
+        "success": True,
+        "exec_token": tok,
+        "expires_in": ttl,
+        "message": f"Uçbirim & Program Kurucu {ttl // 60} dakika süreyle açıldı! 🔓"
+    }
+
+
+@app.post("/api/board/pardus-packages")
+async def manage_single_board_packages(req: PardusPackageRequest, request: Request):
+    """Seçili tek bir tahtaya doğrulanmış APT paketlerini kurar veya kaldırır (2FA X-Exec-Token zorunlu)."""
+    require_admin_auth(request)
+    require_exec_auth(request)
+
+    op = (req.operation or "").strip().lower()
+    if op not in ("install", "remove"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Geçersiz paket işlemi (install/remove).")
+
+    pkgs = validate_package_list(req.packages)
+    target_id = manager.find_board(req.board_id)
+    if not target_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"'{req.board_id}' tahtası şu anda çevrimdışı.")
+
+    sent = await manager.send_to_board(target_id, {
+        "action": "pardus_manage_packages",
+        "operation": op,
+        "packages": pkgs,
+        "timestamp": time.time(),
+    })
+    if not sent:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Tahtaya paket komutu iletilemedi.")
+
+    prev = manager.board_pardus_info.get(target_id, {})
+    manager.board_pardus_info[target_id] = {**prev, "state": "upgrading", "mode": op, "updated_at": int(time.time())}
+    audit_logger.record("pardus_packages", get_client_ip(request), f"board={target_id} op={op} pkgs={','.join(pkgs)}")
+    return {
+        "success": True,
+        "board_id": target_id,
+        "operation": op,
+        "packages": pkgs,
+        "message": f"'{manager.board_names.get(target_id, target_id)}' tahtasında '{' '.join(pkgs)}' ({op}) başlatıldı 📦"
+    }
+
+
+@app.post("/api/bulk/pardus-packages")
+async def manage_bulk_packages(req: BulkPardusPackageRequest, request: Request):
+    """Bağlı tüm tahtalara doğrulanmış APT paketlerini kurar veya kaldırır (2FA X-Exec-Token zorunlu)."""
+    require_admin_auth(request)
+    require_exec_auth(request)
+
+    op = (req.operation or "").strip().lower()
+    if op not in ("install", "remove"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Geçersiz paket işlemi (install/remove).")
+
+    pkgs = validate_package_list(req.packages)
+    count = await manager.broadcast_all({
+        "action": "pardus_manage_packages",
+        "operation": op,
+        "packages": pkgs,
+        "timestamp": time.time(),
+    })
+    now_ts = int(time.time())
+    for b_id in list(manager.active_connections.keys()):
+        prev = manager.board_pardus_info.get(b_id, {})
+        manager.board_pardus_info[b_id] = {**prev, "state": "upgrading", "mode": op, "updated_at": now_ts}
+    audit_logger.record("pardus_packages_bulk", get_client_ip(request), f"count={count} op={op} pkgs={','.join(pkgs)}")
+    return {
+        "success": True,
+        "count": count,
+        "operation": op,
+        "packages": pkgs,
+        "message": f"Bağlı {count} tahtada '{' '.join(pkgs)}' ({op}) başlatıldı 📦"
+    }
+
+
+@app.post("/api/board/exec")
+async def execute_remote_board_command(req: RemoteExecRequest, request: Request):
+    """Seçili tek bir tahtada hazır veya güvenli serbest uçbirim komutu çalıştırır (2FA X-Exec-Token zorunlu)."""
+    require_admin_auth(request)
+    require_exec_auth(request)
+
+    target_id = manager.find_board(req.board_id)
+    if not target_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"'{req.board_id}' tahtası şu anda çevrimdışı.")
+
+    preset = (req.preset or "").strip() or None
+    command = (req.command or "").strip() or None
+
+    if preset and command:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Aynı anda hem hazır komut hem serbest komut gönderilemez.")
+    if not preset and not command:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Çalıştırılacak bir komut seçiniz veya yazınız.")
+
+    if preset:
+        if preset not in REMOTE_EXEC_PRESETS:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Geçersiz hazır komut: {preset}")
+    else:
+        if len(command) > 256:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Serbest komut en fazla 256 karakter olabilir.")
+        if is_dangerous_command(command):
+            audit_logger.record("remote_exec_blocked", get_client_ip(request), f"board={target_id} cmd={command[:80]}", level="WARNING")
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Bu komut güvenlik politikası tarafından engellendi!")
+
+    req_id = f"exec_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}"
+    loop = asyncio.get_running_loop()
+    future = loop.create_future()
+    manager.pending_execs[req_id] = future
+
+    sent = await manager.send_to_board(target_id, {
+        "action": "remote_exec",
+        "request_id": req_id,
+        "preset": preset,
+        "command": command,
+        "timestamp": time.time(),
+    })
+    if not sent:
+        manager.pending_execs.pop(req_id, None)
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Tahtaya komut iletilemedi.")
+
+    desc = f"preset={preset}" if preset else f"cmd={command[:100]}"
+    audit_logger.record("remote_exec", get_client_ip(request), f"board={target_id} {desc}")
+
+    try:
+        res_msg = await asyncio.wait_for(future, timeout=25.0)
+        return {
+            "success": True,
+            "board_id": target_id,
+            "board_name": manager.board_names.get(target_id, target_id),
+            "stdout": str(res_msg.get("stdout", "")),
+            "stderr": str(res_msg.get("stderr", "")),
+            "exit_code": int(res_msg.get("exit_code", 0)),
+            "duration_ms": int(res_msg.get("duration_ms", 0)),
+        }
+    except asyncio.TimeoutError:
+        manager.pending_execs.pop(req_id, None)
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail="Tahtadan komut yanıtı zaman aşımına uğradı (25 sn)."
+        )
 
 
 @app.get("/api/settings/board-key-status")

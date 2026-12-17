@@ -51,6 +51,7 @@ rm -f /usr/local/bin/tahta-kilit
 rm -f /usr/local/bin/tahta-kilit-guncelle
 rm -f /usr/local/bin/tahta-kilit-kaldir
 rm -f /usr/local/bin/tahta-kilit-self-update
+rm -f /usr/local/bin/tahta-kilit-pardus-update
 rm -f /etc/sudoers.d/tahta-kilit
 
 # 5. Program dosyalarını sil (/opt)

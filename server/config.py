@@ -34,3 +34,8 @@ MAX_WS_PER_IP = int(os.getenv("MAX_WS_PER_IP", "50"))
 # Faz 2: RFC 6238 Kriptografik TOTP Gizli Tohumu & QR Zorunluluğu Politikası
 TOTP_SECRET = os.getenv("TOTP_SECRET", "").strip()
 REQUIRE_QR_FOR_UNLOCK = os.getenv("REQUIRE_QR_FOR_UNLOCK", "false").strip().lower() == "true"
+
+# Faz 4 (v0.12.0): Uzaktan Uçbirim & Program Kurucu 2FA Politikası (Varsayılan Kapalı)
+ENABLE_REMOTE_EXEC = os.getenv("ENABLE_REMOTE_EXEC", "false").strip().lower() == "true"
+REMOTE_EXEC_PIN = os.getenv("REMOTE_EXEC_PIN", "").strip()
+EXEC_TOKEN_TTL_SECONDS = max(60, int(os.getenv("EXEC_TOKEN_TTL_SECONDS", "300")))

@@ -12,7 +12,7 @@ import tarfile
 import tempfile
 import shutil
 
-VERSION = "0.11.0"
+VERSION = "0.12.0"
 PACKAGE_NAME = "tahta-kilit"
 DEB_FILENAME = f"{PACKAGE_NAME}_{VERSION}_all.deb"
 
@@ -108,7 +108,9 @@ chmod 755 /usr/local/bin/tahta-kilit 2>/dev/null || true
 chmod 755 /usr/local/bin/tahta-kilit-guncelle 2>/dev/null || true
 chmod 755 /usr/local/bin/tahta-kilit-kaldir 2>/dev/null || true
 chmod 755 /usr/local/bin/tahta-kilit-self-update 2>/dev/null || true
+chmod 755 /usr/local/bin/tahta-kilit-pardus-update 2>/dev/null || true
 chown root:root /usr/local/bin/tahta-kilit-self-update 2>/dev/null || true
+chown root:root /usr/local/bin/tahta-kilit-pardus-update 2>/dev/null || true
 chown root:root /etc/sudoers.d/tahta-kilit 2>/dev/null || true
 chmod 440 /etc/sudoers.d/tahta-kilit 2>/dev/null || true
 
@@ -142,9 +144,12 @@ exit 0
         kaldir_sh = f.read().replace(b"\r\n", b"\n")
     with open(os.path.join(CLIENT_DIR, "tahta-kilit-self-update"), "rb") as f:
         self_update_py = f.read().replace(b"\r\n", b"\n")
+    with open(os.path.join(CLIENT_DIR, "tahta-kilit-pardus-update"), "rb") as f:
+        pardus_update_py = f.read().replace(b"\r\n", b"\n")
 
     sudoers_tahta_kilit = (
         "ALL ALL=(root) NOPASSWD: /usr/local/bin/tahta-kilit-self-update\n"
+        "ALL ALL=(root) NOPASSWD: /usr/local/bin/tahta-kilit-pardus-update\n"
     ).encode("utf-8")
 
     desktop_autostart = """[Desktop Entry]
@@ -235,6 +240,7 @@ EndSection
         "./usr/local/bin/tahta-kilit-guncelle": (bin_tahta_guncelle, 0o755, False),
         "./usr/local/bin/tahta-kilit-kaldir": (bin_tahta_kaldir, 0o755, False),
         "./usr/local/bin/tahta-kilit-self-update": (self_update_py, 0o755, False),
+        "./usr/local/bin/tahta-kilit-pardus-update": (pardus_update_py, 0o755, False),
     }
 
     # Assets klasöründeki tüm dosyaları ekle

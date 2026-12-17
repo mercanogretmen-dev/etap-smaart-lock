@@ -103,14 +103,22 @@ exec bash /opt/etap-smartlock/kaldir_pardus.sh "$@"
 EOF
 chmod 755 /usr/local/bin/tahta-kilit-kaldir
 
-# 3.1 Uzaktan İmzalı Güncelleme Yardımcısı (root korumalı + sudoers izni)
+# 3.1 Uzaktan İmzalı Güncelleme & Pardus APT Yardımcıları (root korumalı + sudoers izni)
 if [ -f "$CLIENT_DIR/tahta-kilit-self-update" ]; then
     cp -f "$CLIENT_DIR/tahta-kilit-self-update" /usr/local/bin/tahta-kilit-self-update
     chown root:root /usr/local/bin/tahta-kilit-self-update
     chmod 755 /usr/local/bin/tahta-kilit-self-update
+fi
+if [ -f "$CLIENT_DIR/tahta-kilit-pardus-update" ]; then
+    cp -f "$CLIENT_DIR/tahta-kilit-pardus-update" /usr/local/bin/tahta-kilit-pardus-update
+    chown root:root /usr/local/bin/tahta-kilit-pardus-update
+    chmod 755 /usr/local/bin/tahta-kilit-pardus-update
+fi
+if [ -f /usr/local/bin/tahta-kilit-self-update ] || [ -f /usr/local/bin/tahta-kilit-pardus-update ]; then
     mkdir -p /etc/sudoers.d
     cat << 'EOF' > /etc/sudoers.d/tahta-kilit
 ALL ALL=(root) NOPASSWD: /usr/local/bin/tahta-kilit-self-update
+ALL ALL=(root) NOPASSWD: /usr/local/bin/tahta-kilit-pardus-update
 EOF
     chown root:root /etc/sudoers.d/tahta-kilit
     chmod 440 /etc/sudoers.d/tahta-kilit
