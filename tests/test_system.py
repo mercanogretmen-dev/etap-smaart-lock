@@ -68,8 +68,9 @@ class TestEtapSmartLockSystem(unittest.TestCase):
         self.assertIn("btnProvisionKey", res_index.text)
         self.assertIn("btnSyncExistingKey", res_index.text)
         self.assertIn("boardKeyStatusBadge", res_index.text)
-        self.assertIn("v0.12.0", res_index.text)
+        self.assertIn("v0.12.1", res_index.text)
         self.assertIn("pardusBoardModal", res_index.text)
+        self.assertIn("pardusProgressBar", res_index.text)
         self.assertIn("remoteExecModal", res_index.text)
         self.assertEqual(res_index.headers.get("X-Content-Type-Options"), "nosniff")
         self.assertEqual(res_index.headers.get("X-Frame-Options"), "DENY")
@@ -720,10 +721,10 @@ class TestEtapSmartLockSystem(unittest.TestCase):
                 finally:
                     manager.send_to_board = orig_send
 
-        # 3. version.json ve istemci APP_VERSION uyumu (v0.12.0)
+        # 3. version.json ve istemci APP_VERSION uyumu (v0.12.1)
         with open(os.path.join(PROJECT_ROOT, "version.json"), "r", encoding="utf-8") as vf:
             ver_json = _json.load(vf)
-        self.assertEqual(ver_json.get("version"), "v0.12.0")
+        self.assertEqual(ver_json.get("version"), "v0.12.1")
 
         spec = importlib.util.spec_from_file_location(
             "kilit_ekrani_v012",
@@ -731,7 +732,7 @@ class TestEtapSmartLockSystem(unittest.TestCase):
         )
         mod_kilit = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod_kilit)
-        self.assertEqual(mod_kilit.APP_VERSION, "v0.12.0")
+        self.assertEqual(mod_kilit.APP_VERSION, "v0.12.1")
         self.assertEqual(ver_json.get("version"), mod_kilit.APP_VERSION)
 
     # -------------------------------------------------------------------------
@@ -816,7 +817,7 @@ class TestEtapSmartLockSystem(unittest.TestCase):
         )
         mod_kilit = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod_kilit)
-        self.assertEqual(mod_kilit.APP_VERSION, "v0.12.0")
+        self.assertEqual(mod_kilit.APP_VERSION, "v0.12.1")
         self.assertEqual(
             mod_kilit.derive_http_base_url("wss://etap-smaart-lock.onrender.com/ws/board/"),
             "https://etap-smaart-lock.onrender.com"
@@ -1490,7 +1491,7 @@ class TestEtapSmartLockSystem(unittest.TestCase):
                 )
                 self.assertEqual(res_cver.status_code, 200)
                 ver_info = res_cver.json()
-                self.assertEqual(ver_info["version"], "v0.12.0")
+                self.assertEqual(ver_info["version"], "v0.12.1")
 
                 res_cdl = self.client.get(
                     ver_info["download_path"],
@@ -1739,11 +1740,22 @@ class TestEtapSmartLockSystem(unittest.TestCase):
 
                 ws.send_text(json.dumps({
                     "action": "pardus_update_status",
+                    "state": "upgrading",
+                    "mode": "upgrade",
+                    "progress_pct": 45,
+                    "progress_msg": "Paketler indiriliyor ve hazırlanıyor (apt-get)...",
+                    "elapsed_sec": 32,
+                }))
+                ws.send_text(json.dumps({
+                    "action": "pardus_update_status",
                     "state": "done",
                     "mode": "check",
                     "count": 3,
                     "packages": ["vlc/stable 3.0", "gimp/stable 2.10", "firefox-esr/stable 115"],
                     "reboot_required": True,
+                    "progress_pct": 100,
+                    "progress_msg": "Tamamlandı",
+                    "elapsed_sec": 48,
                     "ok": True,
                     "output": "3 paket güncellenebilir"
                 }))

@@ -1667,9 +1667,12 @@ function renderAdminBoardFleet(boards) {
       let pCls = "fleet-pardus-badge";
       let pTxt = "📦 Pardus";
       if (pInfo.state === "checking") {
-        pTxt = "📦 Pardus kontrol ediliyor...";
+        const pct = typeof pInfo.progress_pct === "number" ? ` %${pInfo.progress_pct}` : "";
+        pTxt = `📦 Pardus kontrol ediliyor...${pct}`;
       } else if (pInfo.state === "upgrading") {
-        pTxt = "⬆️ Pardus güncelleniyor...";
+        const pct = typeof pInfo.progress_pct === "number" ? ` %${pInfo.progress_pct}` : "";
+        const elapsed = (typeof pInfo.elapsed_sec === "number" && pInfo.elapsed_sec > 0) ? ` (${pInfo.elapsed_sec} sn)` : "";
+        pTxt = `⬆️ Pardus güncelleniyor...${pct}${elapsed}`;
       } else if (pInfo.state === "error") {
         pTxt = "⚠️ Pardus işlem hatası";
       } else if (typeof pInfo.count === "number" && pInfo.count > 0) {
@@ -2519,10 +2522,54 @@ async function fetchRemoteExecStatus() {
   }
 }
 
+let pardusPollTimer = null;
+
+function stopPardusModalPolling() {
+  if (pardusPollTimer) {
+    clearInterval(pardusPollTimer);
+    pardusPollTimer = null;
+  }
+}
+
+function startPardusModalPolling() {
+  stopPardusModalPolling();
+  pardusPollTimer = setInterval(async () => {
+    if (!activePardusBoardId) {
+      stopPardusModalPolling();
+      return;
+    }
+    const modal = document.getElementById("pardusBoardModal");
+    if (!modal || modal.classList.contains("hidden")) {
+      stopPardusModalPolling();
+      return;
+    }
+    await fetchAdminFleet();
+    const fresh = cachedOnlineBoards.find(b => b.id === activePardusBoardId);
+    if (fresh) {
+      renderPardusModalData(fresh);
+      const st = fresh.pardus_info?.state;
+      if (st !== "checking" && st !== "upgrading") {
+        stopPardusModalPolling();
+      }
+    }
+  }, 3000);
+}
+
+function formatElapsedTurkish(sec) {
+  const s = Math.max(0, Math.floor(Number(sec) || 0));
+  if (s < 60) return `${s} sn`;
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${m} dk ${rem} sn`;
+}
+
 function renderPardusModalData(boardObj) {
   const summaryEl = document.getElementById("pardusModalSummary");
   const listEl = document.getElementById("pardusPackagesList");
   const outEl = document.getElementById("pardusCommandOutput");
+  const progWrap = document.getElementById("pardusProgressWrap");
+  const progBar = document.getElementById("pardusProgressBar");
+  const progText = document.getElementById("pardusProgressText");
   if (!summaryEl || !listEl || !outEl) return;
 
   while (listEl.firstChild) listEl.removeChild(listEl.firstChild);
@@ -2531,13 +2578,20 @@ function renderPardusModalData(boardObj) {
   if (!pInfo || !pInfo.state) {
     summaryEl.textContent = "Bu tahta için henüz Pardus kontrolü yapılmadı. 'Kontrol Et' butonuna basınız.";
     outEl.classList.add("hidden");
+    progWrap?.classList.add("hidden");
     return;
   }
 
   let msg = `Durum: ${pInfo.state}`;
-  if (pInfo.state === "checking") msg = "⏳ Tahtada 'apt-get update' ve güncelleme taraması çalışıyor...";
-  else if (pInfo.state === "upgrading") msg = "⬆️ Pardus sistem güncellemeleri / paket işlemi uygulanıyor...";
-  else if (pInfo.state === "done") {
+  const isActive = pInfo.state === "checking" || pInfo.state === "upgrading";
+  const pct = typeof pInfo.progress_pct === "number" ? Math.max(0, Math.min(100, pInfo.progress_pct)) : (isActive ? 10 : 100);
+  const elapsedTxt = (typeof pInfo.elapsed_sec === "number" && pInfo.elapsed_sec > 0) ? ` • ⏱️ ${formatElapsedTurkish(pInfo.elapsed_sec)}` : "";
+
+  if (pInfo.state === "checking") {
+    msg = `⏳ ${pInfo.progress_msg || "Tahtada 'apt-get update' ve güncelleme taraması çalışıyor..."}${elapsedTxt}`;
+  } else if (pInfo.state === "upgrading") {
+    msg = `⬆️ ${pInfo.progress_msg || "Pardus sistem güncellemeleri / paket işlemi uygulanıyor..."}${elapsedTxt}`;
+  } else if (pInfo.state === "done") {
     msg = (typeof pInfo.count === "number" && pInfo.count > 0)
       ? `📦 ${pInfo.count} adet güncellenebilir Pardus paketi bulundu.`
       : "✅ Pardus sistemi tamamen güncel!";
@@ -2546,6 +2600,16 @@ function renderPardusModalData(boardObj) {
     msg = "⚠️ Pardus işlemi hata ile sonuçlandı.";
   }
   summaryEl.textContent = msg;
+
+  if (progWrap && progBar && progText) {
+    if (isActive) {
+      progWrap.classList.remove("hidden");
+      progBar.style.width = `${pct}%`;
+      progText.textContent = `%${pct}${elapsedTxt}`;
+    } else {
+      progWrap.classList.add("hidden");
+    }
+  }
 
   const pkgs = Array.isArray(pInfo.packages) ? pInfo.packages : [];
   if (pkgs.length > 0) {
@@ -2578,9 +2642,14 @@ function openPardusBoardModal(boardId, boardName) {
   const boardObj = cachedOnlineBoards.find(b => b.id === boardId);
   renderPardusModalData(boardObj);
   document.getElementById("pardusBoardModal")?.classList.remove("hidden");
+  const st = boardObj?.pardus_info?.state;
+  if (st === "checking" || st === "upgrading") {
+    startPardusModalPolling();
+  }
 }
 
 function closePardusModal() {
+  stopPardusModalPolling();
   document.getElementById("pardusBoardModal")?.classList.add("hidden");
   activePardusBoardId = "";
 }
@@ -2600,11 +2669,10 @@ async function checkSelectedBoardPardus() {
     const data = await res.json();
     if (res.ok && data.success) {
       showToast(data.message, "success");
-      setTimeout(async () => {
-        await fetchAdminFleet();
-        const fresh = cachedOnlineBoards.find(b => b.id === activePardusBoardId);
-        if (fresh) renderPardusModalData(fresh);
-      }, 2500);
+      await fetchAdminFleet();
+      const fresh = cachedOnlineBoards.find(b => b.id === activePardusBoardId);
+      if (fresh) renderPardusModalData(fresh);
+      startPardusModalPolling();
     } else {
       if (res.status === 401) logoutAdminPanel(true);
       showToast(data.detail || "Kontrol başlatılamadı!", "error");
@@ -2630,7 +2698,10 @@ async function upgradeSelectedBoardPardus() {
     const data = await res.json();
     if (res.ok && data.success) {
       showToast(data.message, "success");
-      fetchAdminFleet();
+      await fetchAdminFleet();
+      const fresh = cachedOnlineBoards.find(b => b.id === activePardusBoardId);
+      if (fresh) renderPardusModalData(fresh);
+      startPardusModalPolling();
     } else {
       if (res.status === 401) logoutAdminPanel(true);
       showToast(data.detail || "Güncelleme başlatılamadı!", "error");

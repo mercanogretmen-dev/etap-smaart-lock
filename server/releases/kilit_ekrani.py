@@ -44,7 +44,7 @@ from PyQt6.QtWidgets import (
 APP_NAME = "Tahta Kilit"
 APP_SUBTITLE = "Etkileşimli Tahta Kilit Uygulaması"
 DEVELOPER_NAME = "MERCAN ROBOTİK"
-APP_VERSION = "v0.12.0"
+APP_VERSION = "v0.12.1"
 DEFAULT_SCHOOL_NAME = "T.C. MİLLÎ EĞİTİM BAKANLIĞI — ETKİLEŞİMLİ TAHTA SİSTEMİ"
 DEFAULT_TEACHER_PIN = "1234"
 
@@ -1677,13 +1677,47 @@ class UpdateWorkerThread(QThread):
 
 
 class PardusUpdateThread(QThread):
-    """Pardus APT kontrol, güncelleme ve paket kurma/kaldırma işlerini arka planda yürütür."""
+    """Pardus APT kontrol, güncelleme ve paket kurma/kaldırma işlerini canlı ilerleme ile arka planda yürütür."""
     status_ready = pyqtSignal(dict)
+    progress_update = pyqtSignal(dict)
 
     def __init__(self, mode: str, packages: list = None):
         super().__init__()
         self.mode = (mode or "check").strip().lower()
         self.packages = [str(p).strip().lower() for p in (packages or []) if str(p).strip()]
+
+    @staticmethod
+    def _detect_apt_phase(mode: str, elapsed_sec: int, last_pct: int) -> tuple:
+        """Çalışan apt-get/dpkg süreçlerinden canlı aşama ve yüzde tahmini üretir (root yardımcı değişikliği gerektirmez)."""
+        phase_msg = "Pardus güncelleme işlemi hazırlanıyor..."
+        pct = max(last_pct, 10)
+        try:
+            ps_res = subprocess.run(
+                ["ps", "-eo", "args="],
+                capture_output=True,
+                text=True,
+                timeout=3,
+                stdin=subprocess.DEVNULL,
+            )
+            lines = (ps_res.stdout or "").lower()
+            if "dpkg --" in lines or "\ndpkg " in lines or "unpack" in lines or "configure" in lines:
+                phase_msg = "Paketler sisteme kuruluyor / yapılandırılıyor (dpkg)..."
+                pct = max(last_pct, 80)
+            elif "apt-get" in lines and ("upgrade" in lines or "install" in lines or "remove" in lines):
+                phase_msg = "Paketler indiriliyor ve hazırlanıyor (apt-get)..."
+                pct = max(last_pct, 45)
+            elif "apt-get update" in lines:
+                phase_msg = "Depo paket listeleri yenileniyor (apt-get update)..."
+                pct = max(last_pct, 20 if mode != "check" else 35)
+            elif "apt list" in lines:
+                phase_msg = "Güncellenebilir paketler listeleniyor..."
+                pct = max(last_pct, 75)
+        except Exception:
+            pass
+        # Aynı aşamada uzun sürüyorsa %95'i geçmeden hafif ilerleme hissi ver
+        if pct < 95 and elapsed_sec > 0 and elapsed_sec % 15 == 0:
+            pct = min(95, pct + 3)
+        return pct, phase_msg
 
     def run(self):
         if sys.platform == "win32":
@@ -1694,6 +1728,9 @@ class PardusUpdateThread(QThread):
                 "packages": [],
                 "reboot_required": False,
                 "ok": False,
+                "progress_pct": 0,
+                "progress_msg": "Yalnızca Linux/Pardus üzerinde çalışır.",
+                "elapsed_sec": 0,
                 "output": "Pardus APT modülü yalnızca Linux/Pardus akıllı tahtalarda çalışır.",
             })
             return
@@ -1707,6 +1744,9 @@ class PardusUpdateThread(QThread):
                 "packages": [],
                 "reboot_required": False,
                 "ok": False,
+                "progress_pct": 0,
+                "progress_msg": "Root yardımcı betiği eksik.",
+                "elapsed_sec": 0,
                 "output": "Root yardımcı betiği bulunamadı (/usr/local/bin/tahta-kilit-pardus-update). Lütfen .deb v0.12.0 kurunuz.",
             })
             return
@@ -1720,6 +1760,9 @@ class PardusUpdateThread(QThread):
                     "packages": [],
                     "reboot_required": False,
                     "ok": False,
+                    "progress_pct": 0,
+                    "progress_msg": "Geçersiz paket adı reddedildi.",
+                    "elapsed_sec": 0,
                     "output": "Geçersiz paket adı reddedildi.",
                 })
                 return
@@ -1733,26 +1776,70 @@ class PardusUpdateThread(QThread):
                 "state": "error",
                 "mode": self.mode,
                 "ok": False,
+                "progress_pct": 0,
+                "progress_msg": f"Bilinmeyen mod: {self.mode}",
+                "elapsed_sec": 0,
                 "output": f"Bilinmeyen Pardus işlem modu: {self.mode}",
             })
             return
 
+        start_ts = time.time()
+        last_pct = 5
+        active_state = "checking" if self.mode == "check" else "upgrading"
+        proc = None
         try:
-            res = subprocess.run(
+            proc = subprocess.Popen(
                 cmd,
-                capture_output=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 text=True,
-                timeout=timeout_sec,
                 stdin=subprocess.DEVNULL,
             )
-            raw_out = (res.stdout or "").strip()
+            self.progress_update.emit({
+                "state": active_state,
+                "mode": self.mode,
+                "progress_pct": 10,
+                "progress_msg": "Pardus işlemi başlatıldı...",
+                "elapsed_sec": 0,
+            })
+
+            while proc.poll() is None:
+                elapsed = int(time.time() - start_ts)
+                if elapsed >= timeout_sec:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+                    self.status_ready.emit({
+                        "state": "error",
+                        "mode": self.mode,
+                        "ok": False,
+                        "progress_pct": last_pct,
+                        "progress_msg": "Zaman aşımına uğradı.",
+                        "elapsed_sec": elapsed,
+                        "output": f"Pardus {self.mode} işlemi zaman aşımına uğradı ({timeout_sec} sn).",
+                    })
+                    return
+                last_pct, phase_msg = self._detect_apt_phase(self.mode, elapsed, last_pct)
+                self.progress_update.emit({
+                    "state": active_state,
+                    "mode": self.mode,
+                    "progress_pct": last_pct,
+                    "progress_msg": phase_msg,
+                    "elapsed_sec": elapsed,
+                })
+                time.sleep(2.5)
+
+            raw_stdout, raw_stderr = proc.communicate(timeout=10)
+            elapsed_total = int(time.time() - start_ts)
+            raw_out = (raw_stdout or "").strip()
             parsed = {}
             if raw_out:
                 try:
                     parsed = json.loads(raw_out.splitlines()[-1])
                 except Exception:
                     parsed = {}
-            ok = bool(parsed.get("ok", res.returncode == 0))
+            ok = bool(parsed.get("ok", proc.returncode == 0))
             state = "done" if ok else "error"
             self.status_ready.emit({
                 "state": state,
@@ -1761,20 +1848,24 @@ class PardusUpdateThread(QThread):
                 "count": parsed.get("count", 0),
                 "packages": parsed.get("packages") or [],
                 "reboot_required": bool(parsed.get("reboot_required", False)),
-                "output": (parsed.get("output") or res.stderr or raw_out or ("Tamamlandı" if ok else "İşlem başarısız"))[:4000],
-            })
-        except subprocess.TimeoutExpired:
-            self.status_ready.emit({
-                "state": "error",
-                "mode": self.mode,
-                "ok": False,
-                "output": f"Pardus {self.mode} işlemi zaman aşımına uğradı ({timeout_sec} sn).",
+                "progress_pct": 100 if ok else last_pct,
+                "progress_msg": "Tamamlandı ✅" if ok else "İşlem hata ile sonuçlandı ⚠️",
+                "elapsed_sec": elapsed_total,
+                "output": (parsed.get("output") or raw_stderr or raw_out or ("Tamamlandı" if ok else "İşlem başarısız"))[:4000],
             })
         except Exception as exc:
+            if proc and proc.poll() is None:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
             self.status_ready.emit({
                 "state": "error",
                 "mode": self.mode,
                 "ok": False,
+                "progress_pct": last_pct,
+                "progress_msg": "Pardus işlem hatası ⚠️",
+                "elapsed_sec": int(time.time() - start_ts),
                 "output": f"Pardus işlem hatası: {exc}",
             })
 
@@ -4452,6 +4543,7 @@ class LockScreenWindow(QMainWindow):
                 "mode": mode,
             })
         self.pardus_worker = PardusUpdateThread(mode=mode, packages=packages or [])
+        self.pardus_worker.progress_update.connect(self._on_pardus_task_done)
         self.pardus_worker.status_ready.connect(self._on_pardus_task_done)
         self.pardus_worker.start()
 

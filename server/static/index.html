@@ -19,7 +19,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=0.12.0">
+  <link rel="stylesheet" href="style.css?v=0.12.1">
   <!-- Yerel HTML5 QR Code Okuyucu Kütüphanesi (Harici CDN bağımlılığı yok) -->
   <script src="/vendor/html5-qrcode.min.js"></script>
 </head>
@@ -455,7 +455,7 @@
     <!-- Geliştirici Alt Bilgi Rozeti -->
     <footer style="display:flex; align-items:center; justify-content:center; gap:8px; padding:12px 16px; margin-top:8px; color:#94a3b8; font-size:0.78rem; border-top:1px solid rgba(56,189,248,0.15);">
       <img src="/icons/mercan_robotik_icon.png" alt="Mercan Robotik" style="width:24px; height:24px; border-radius:6px;">
-      <span>Geliştirici: <strong style="color:#38bdf8;">MERCAN</strong> <strong style="color:#ff5e4d;">ROBOTİK</strong> • 🛡️ ET Güvenliği Aktif • v0.12.0</span>
+      <span>Geliştirici: <strong style="color:#38bdf8;">MERCAN</strong> <strong style="color:#ff5e4d;">ROBOTİK</strong> • 🛡️ ET Güvenliği Aktif • v0.12.1</span>
     </footer>
 
     <!-- Güç Kapatma Onay Modalı -->
@@ -508,8 +508,15 @@
           <button class="btn-pwa-dismiss" onclick="closePardusModal()" style="font-size:1.2rem;">✕</button>
         </div>
 
-        <div id="pardusModalSummary" class="hint" style="margin-bottom:10px; font-weight:600; color:#e2e8f0;">
+        <div id="pardusModalSummary" class="hint" style="margin-bottom:8px; font-weight:600; color:#e2e8f0;">
           Henüz kontrol edilmedi.
+        </div>
+
+        <div id="pardusProgressWrap" class="upload-progress-wrap hidden" style="margin-bottom:10px;">
+          <div class="upload-progress-track">
+            <div id="pardusProgressBar" class="upload-progress-fill" style="width: 0%;"></div>
+          </div>
+          <div id="pardusProgressText" class="upload-progress-text">%0</div>
         </div>
 
         <div id="pardusPackagesList" class="pardus-pkg-list"></div>
@@ -597,6 +604,6 @@
     <div id="toast" class="toast hidden"></div>
   </div>
 
-  <script src="app.js?v=0.12.0"></script>
+  <script src="app.js?v=0.12.1"></script>
 </body>
 </html>

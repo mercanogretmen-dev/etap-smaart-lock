@@ -95,7 +95,7 @@ logger = logging.getLogger("ETAP-Server")
 _enable_docs = getattr(config, "ENABLE_API_DOCS", False)
 app = FastAPI(
     title="ETAP Akıllı Kilit & Mobil Yönetim Sistemi",
-    version="0.12.0",
+    version="0.12.1",
     docs_url="/docs" if _enable_docs else None,
     redoc_url="/redoc" if _enable_docs else None,
     openapi_url="/openapi.json" if _enable_docs else None,
@@ -1274,13 +1274,21 @@ async def websocket_board_endpoint(websocket: WebSocket, board_id: str, name: Op
                     raw_pkgs = msg.get("packages")
                     pkgs_list = [str(p)[:180] for p in raw_pkgs[:50]] if isinstance(raw_pkgs, list) else []
                     raw_count = msg.get("count")
+                    raw_pct = msg.get("progress_pct")
+                    raw_elapsed = msg.get("elapsed_sec")
+                    prev_info = manager.board_pardus_info.get(board_id, {})
+                    new_state = str(msg.get("state", "idle"))[:40]
+                    is_live_tick = new_state in ("checking", "upgrading")
                     manager.board_pardus_info[board_id] = {
-                        "state": str(msg.get("state", "idle"))[:40],
-                        "mode": str(msg.get("mode", ""))[:20],
-                        "count": int(raw_count) if isinstance(raw_count, int) else len(pkgs_list),
-                        "packages": pkgs_list,
-                        "reboot_required": bool(msg.get("reboot_required", False)),
-                        "output": str(msg.get("output", ""))[:4000],
+                        "state": new_state,
+                        "mode": str(msg.get("mode", prev_info.get("mode", "")))[:20],
+                        "count": int(raw_count) if isinstance(raw_count, int) else (prev_info.get("count", 0) if is_live_tick else len(pkgs_list)),
+                        "packages": prev_info.get("packages", []) if (is_live_tick and not pkgs_list) else pkgs_list,
+                        "reboot_required": bool(msg.get("reboot_required", prev_info.get("reboot_required", False))),
+                        "progress_pct": max(0, min(100, int(raw_pct))) if isinstance(raw_pct, (int, float)) else (100 if new_state == "done" else prev_info.get("progress_pct", 0)),
+                        "progress_msg": str(msg.get("progress_msg", ""))[:160],
+                        "elapsed_sec": max(0, int(raw_elapsed)) if isinstance(raw_elapsed, (int, float)) else 0,
+                        "output": str(msg.get("output", prev_info.get("output", "") if is_live_tick else ""))[:4000],
                         "ok": msg.get("ok"),
                         "updated_at": int(time.time()),
                     }

@@ -1,12 +1,11 @@
 {
-  "version": "v0.12.0",
+  "version": "v0.12.1",
   "app_name": "Tahta Kilit",
-  "release_date": "2026-12-17",
-  "description": "Pardus Sistem Güncelleme Modülü, 2FA Korumalı Güvenli Program Kurucu (APT install/remove) ve 5 Katmanlı Uzaktan Uçbirim Modülü (REMOTE_EXEC_PIN + 4 Haneli TOTP).",
+  "release_date": "2026-12-23",
+  "description": "Pardus güncelleme ve paket kurma sırasında panelde canlı ilerleme çubuğu, yüzde, aşama mesajı ve geçen süre göstergesi (.deb yeniden kurmadan tek tıkla güncellenir).",
   "changelog": [
-    "Tekil veya tüm tahtalarda Pardus APT güncelleme kontrolü (check) ve etkileşimsiz güncelleme (upgrade) eklendi.",
-    "Doğrulanmış paket adlarıyla (1-10 adet, enjeksiyon korumalı) tek tahta veya tüm okul için root yetkili Program Kurucu / Kaldırıcı eklendi.",
-    "Varsayılan kapalı (ENABLE_REMOTE_EXEC=false), REMOTE_EXEC_PIN + 4 haneli TOTP ile 5 dakikalık X-Exec-Token alan, hazır güvenli komut şablonlu ve yıkıcı komut engelli tekil Uzaktan Uçbirim modülü eklendi.",
-    "Root korumalı tahta-kilit-pardus-update yardımcısı ve kısıtlı /etc/sudoers.d/tahta-kilit izni kurulum betiğine ve .deb paketine eklendi."
+    "PardusUpdateThread içinde subprocess.Popen ve canlı aşama algılama (apt-get update / upgrade / dpkg) ile yüzde, mesaj ve geçen süre bildirimi eklendi.",
+    "Mobil İdare Paneli kartlarında ve Pardus detay penceresinde canlı ilerleme çubuğu ve otomatik yenileme (3 sn) eklendi.",
+    "Değişiklikler yalnızca kilit_ekrani.py ve sunucuda olduğu için mevcut v0.12.0 tahtalarda yeniden .deb kurmadan tek tıkla uzaktan güncellenebilir."
   ]
 }
