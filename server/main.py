@@ -408,6 +408,7 @@ class BoardConnectionManager:
         self.admin_pin_custom: bool = False
         self.teacher_pin_hash: str = ""
         self.admin_pin_hash: str = ""
+        self.require_qr_for_unlock: Optional[bool] = None
         self.load_settings()
         # Bekleyen ekran görüntüsü yanıtları (request_id -> asyncio.Future)
         self.pending_screenshots: Dict[str, asyncio.Future] = {}
@@ -497,6 +498,11 @@ class BoardConnectionManager:
             self.admin_pin_hash = ""
             self.admin_pin_custom = False
 
+        if isinstance(data.get("require_qr_for_unlock"), bool):
+            self.require_qr_for_unlock = bool(data["require_qr_for_unlock"])
+        else:
+            self.require_qr_for_unlock = None
+
     def check_teacher_pin(self, pin: str) -> bool:
         clean = (pin or "").strip()
         if not clean:
@@ -539,12 +545,23 @@ class BoardConnectionManager:
                 self.admin_pin_hash = hash_secret(config.ADMIN_PIN)
             payload["admin_pin_hash"] = self.admin_pin_hash
             payload["admin_pin_custom"] = True
+        if self.require_qr_for_unlock is not None:
+            payload["require_qr_for_unlock"] = bool(self.require_qr_for_unlock)
 
         try:
             with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
                 json.dump(payload, f, ensure_ascii=False, indent=2)
         except Exception as e:
             logger.error(f"Ayarlar kaydedilemedi: {e}")
+
+    def is_qr_required_for_unlock(self) -> bool:
+        if self.require_qr_for_unlock is not None:
+            return bool(self.require_qr_for_unlock)
+        return bool(getattr(config, "REQUIRE_QR_FOR_UNLOCK", False))
+
+    def save_qr_policy(self, enabled: bool):
+        self.require_qr_for_unlock = bool(enabled)
+        self.save_settings()
 
     def save_school_name(self, name: str, custom: bool = True):
         self.school_name = name.strip()
@@ -1010,6 +1027,11 @@ class SchoolSettingsRequest(BaseModel):
     admin_pin: Optional[str] = ""
     school_name: str
 
+
+class QrPolicyRequest(BaseModel):
+    require_qr_for_unlock: bool
+    admin_pin: Optional[str] = ""
+
 class ScreenshotRequest(BaseModel):
     board_id: str
     admin_pin: Optional[str] = ""
@@ -1364,7 +1386,7 @@ async def unlock_board(req: UnlockRequest, request: Request):
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="QR kod geçersiz veya süresi dolmuş! Lütfen tahtadaki güncel QR kodu tekrar okutun."
             )
-    elif getattr(config, "REQUIRE_QR_FOR_UNLOCK", False):
+    elif manager.is_qr_required_for_unlock():
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Bu okulda kilit açmak için tahtadaki güncel QR kodu okutmanız gereklidir!"
@@ -1561,7 +1583,26 @@ async def get_school_settings():
     return {
         "success": True,
         "school_name": manager.school_name,
-        "require_qr_for_unlock": bool(getattr(config, "REQUIRE_QR_FOR_UNLOCK", False)),
+        "require_qr_for_unlock": manager.is_qr_required_for_unlock(),
+    }
+
+
+@app.post("/api/settings/qr-policy")
+async def update_qr_policy(req: QrPolicyRequest, request: Request):
+    """İdare panelinden öğretmenler için 'Yalnızca QR Kod ile Kilit Açma' politikasını canlı değiştirir."""
+    require_admin_auth(request, req.admin_pin)
+    manager.save_qr_policy(req.require_qr_for_unlock)
+    enabled = manager.is_qr_required_for_unlock()
+    audit_logger.record("qr_policy_updated", get_client_ip(request), f"require_qr_for_unlock={enabled}")
+    msg = (
+        "Yalnızca QR Kod ile kilit açma AÇILDI! 📷 (Öğretmenler sadece QR okutarak açıp kendi tahtasını kilitleyebilir)"
+        if enabled
+        else "Yalnızca QR Kod zorunluluğu KAPATILDI! 🔓 (Öğretmenler listeden sınıf seçip de açabilir)"
+    )
+    return {
+        "success": True,
+        "require_qr_for_unlock": enabled,
+        "message": msg,
     }
 
 @app.post("/api/settings/school")

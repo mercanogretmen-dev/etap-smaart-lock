@@ -19,7 +19,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=0.12.1-ui">
+  <link rel="stylesheet" href="style.css?v=0.12.1-ui2">
   <!-- Yerel HTML5 QR Code Okuyucu Kütüphanesi (Harici CDN bağımlılığı yok) -->
   <script src="/vendor/html5-qrcode.min.js"></script>
 </head>
@@ -377,6 +377,19 @@
           </button>
         </div>
 
+        <!-- KART 4.1: YALNIZCA QR KOD İLE KİLİT AÇMA POLİTİKASI -->
+        <div class="card admin-card" style="margin-bottom: 14px;">
+          <h3>📷 Yalnızca QR Kod ile Kilit Açma</h3>
+          <p class="hint">Açık olduğunda öğretmenler listeden sınıf seçemez ve manuel <strong>Kilidi Aç</strong> butonu kapanır; yalnızca tahtadaki QR kodu okutarak kendi tahtasını açıp kilitleyebilir. (İdare paneli etkilenmez.)</p>
+          <label class="file-checkbox-row" for="adminQrPolicyToggle" style="margin-bottom: 6px;">
+            <input type="checkbox" id="adminQrPolicyToggle" onchange="toggleQrPolicySetting()">
+            <span>Yalnızca QR Kod ile kilit açma ve tahta seçme zorunlu olsun</span>
+          </label>
+          <div id="adminQrPolicyStatus" class="hint" style="font-weight: 700; color: #94a3b8;">
+            Durum yükleniyor...
+          </div>
+        </div>
+
         <!-- KART 5: PIN & GÜVENLİK AYARLARI -->
         <div class="card admin-card">
           <h3>🔐 PIN & Güvenlik Ayarları</h3>
@@ -635,6 +648,6 @@
     <div id="toast" class="toast hidden"></div>
   </div>
 
-  <script src="app.js?v=0.12.1-ui"></script>
+  <script src="app.js?v=0.12.1-ui2"></script>
 </body>
 </html>

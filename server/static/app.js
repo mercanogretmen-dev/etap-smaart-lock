@@ -1318,6 +1318,50 @@ function applyQrOnlyTeacherPolicy() {
     pickerCard?.classList.remove("qr-locked");
     if (pickerAction) pickerAction.textContent = "Seç";
   }
+  const qrToggle = document.getElementById("adminQrPolicyToggle");
+  const qrStatus = document.getElementById("adminQrPolicyStatus");
+  if (qrToggle) qrToggle.checked = Boolean(requireQrForUnlock);
+  if (qrStatus) {
+    qrStatus.textContent = requireQrForUnlock
+      ? "📷 Aktif: Öğretmenler yalnızca QR kod okutarak açıp kendi tahtasını kilitleyebilir."
+      : "🔓 Kapalı: Öğretmenler hem QR okutabilir hem listeden sınıf seçip açabilir.";
+    qrStatus.style.color = requireQrForUnlock ? "#fbbf24" : "#34d399";
+  }
+}
+
+async function toggleQrPolicySetting() {
+  const qrToggle = document.getElementById("adminQrPolicyToggle");
+  if (!qrToggle) return;
+  const desired = Boolean(qrToggle.checked);
+  if (!getAdminTokenValue()) {
+    qrToggle.checked = Boolean(requireQrForUnlock);
+    logoutAdminPanel(true);
+    showToast("Lütfen önce İdare girişi yapınız!", "error");
+    return;
+  }
+  qrToggle.disabled = true;
+  try {
+    const res = await fetch("/api/settings/qr-policy", {
+      method: "POST",
+      headers: getAdminHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ require_qr_for_unlock: desired })
+    });
+    const data = await res.json();
+    if (res.ok && data.success) {
+      requireQrForUnlock = Boolean(data.require_qr_for_unlock);
+      applyQrOnlyTeacherPolicy();
+      showToast(data.message || "QR politikası güncellendi.", "success");
+    } else {
+      qrToggle.checked = Boolean(requireQrForUnlock);
+      if (res.status === 401) logoutAdminPanel(true);
+      showToast(data.detail || "QR politikası güncellenemedi!", "error");
+    }
+  } catch (err) {
+    qrToggle.checked = Boolean(requireQrForUnlock);
+    showToast("Sunucu hatası: " + err, "error");
+  } finally {
+    qrToggle.disabled = false;
+  }
 }
 
 function switchAdminManageSection(sectionKey) {

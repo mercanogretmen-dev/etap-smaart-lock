@@ -1859,6 +1859,7 @@ class TestEtapSmartLockSystem(unittest.TestCase):
             "adminManageSec-pardus",
             "adminManageSec-settings",
             "qrOnlyUnlockNotice",
+            "adminQrPolicyToggle",
         ):
             self.assertIn(marker, res_index.text)
 
@@ -1866,10 +1867,13 @@ class TestEtapSmartLockSystem(unittest.TestCase):
         self.assertEqual(self.client.post("/api/board/lock", json={"board_id": "x"}).status_code, 401)
         self.assertEqual(self.client.post("/api/board/unlock", json={"board_id": "x"}).status_code, 401)
         self.assertEqual(self.client.post("/api/board/poweroff", json={"board_id": "x"}).status_code, 401)
+        self.assertEqual(self.client.post("/api/settings/qr-policy", json={"require_qr_for_unlock": True}).status_code, 401)
 
         orig_qr = config.REQUIRE_QR_FOR_UNLOCK
+        orig_mgr_qr = manager.require_qr_for_unlock
         rate_limiter.reset()
         try:
+            manager.require_qr_for_unlock = None
             config.REQUIRE_QR_FOR_UNLOCK = False
             self.assertFalse(self.client.get("/api/settings/school").json().get("require_qr_for_unlock"))
 
@@ -1877,6 +1881,23 @@ class TestEtapSmartLockSystem(unittest.TestCase):
             self.assertTrue(self.client.get("/api/settings/school").json().get("require_qr_for_unlock"))
 
             a_tok = self.client.post("/api/admin/verify", json={"admin_pin": config.ADMIN_PIN}).json()["token"]
+
+            # İdare panelinden canlı aç/kapa (Render yeniden başlatmadan)
+            res_pol_off = self.client.post(
+                "/api/settings/qr-policy",
+                headers={"X-Admin-Token": a_tok},
+                json={"require_qr_for_unlock": False}
+            )
+            self.assertEqual(res_pol_off.status_code, 200)
+            self.assertFalse(self.client.get("/api/settings/school").json().get("require_qr_for_unlock"))
+
+            res_pol_on = self.client.post(
+                "/api/settings/qr-policy",
+                headers={"X-Admin-Token": a_tok},
+                json={"require_qr_for_unlock": True}
+            )
+            self.assertEqual(res_pol_on.status_code, 200)
+            self.assertTrue(self.client.get("/api/settings/school").json().get("require_qr_for_unlock"))
 
             with self.client.websocket_connect("/ws/board/etap-adm-1?name=10-A&version=v0.12.1") as ws:
                 _ = ws.receive_text()
@@ -1907,6 +1928,7 @@ class TestEtapSmartLockSystem(unittest.TestCase):
                 self.assertEqual(json.loads(ws.receive_text())["action"], "poweroff")
         finally:
             config.REQUIRE_QR_FOR_UNLOCK = orig_qr
+            manager.require_qr_for_unlock = orig_mgr_qr
             rate_limiter.reset()
 
 
