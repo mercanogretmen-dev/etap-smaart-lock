@@ -18,6 +18,7 @@ let activeExecBoardId = "";
 let activeExecBoardName = "";
 let execStatusCache = { enabled: false, pin_configured: false, ttl_seconds: 300, presets: [] };
 let requireQrForUnlock = false;
+const QR_BOARD_SESSION_TTL_MS = 50 * 60 * 1000; // 50 dk (1 ders süresi)
 let teacherSessionToken = localStorage.getItem("etap_teacher_token") || "";
 let totpSecret = localStorage.getItem("etap_totp_secret") || "";
 
@@ -955,6 +956,9 @@ async function sendUnlock(qrToken = "") {
         localStorage.setItem("etap_totp_secret", totpSecret);
         updateTotpCode();
       }
+      if (qrToken) {
+        localStorage.setItem("etap_selected_board_ts", String(Date.now()));
+      }
       renderOfflineGateState();
       showToast(data.message, "success");
       updateTeacherPinUI(false);
@@ -965,8 +969,7 @@ async function sendUnlock(qrToken = "") {
   } catch (err) {
     showToast("Sunucuya ulaşılamadı! İnternet yoksa 'Çevrimdışı PIN' sekmesini kullanın.", "error");
   } finally {
-    btn.disabled = false;
-    btn.textContent = "🔓 Kilidi Aç";
+    applyQrOnlyTeacherPolicy();
     fetchOnlineBoards();
   }
 }
@@ -975,6 +978,10 @@ async function sendLock() {
   const boardId = getSelectedBoardId();
   const pin = document.getElementById("teacherPin").value.trim();
 
+  if (requireQrForUnlock && enforceQrSelectedBoardExpiry()) {
+    showToast("Sınıf seçim süreniz (50 dk) doldu! Lütfen tahtadaki QR kodu tekrar okutun.", "warning");
+    return;
+  }
   if (!boardId) {
     showToast("Lütfen bir sınıf/tahta seçin!", "error");
     return;
@@ -982,6 +989,9 @@ async function sendLock() {
   if (!pin) {
     toggleTeacherPinEditor(true);
     showToast("Lütfen Ortak Öğretmen PIN Kodunu girin!", "error");
+    return;
+  }
+  if (requireQrForUnlock && !confirm(`🔒 '${getSelectedBoardDisplayName()}' tahtasını kilitlemek istiyor musunuz?`)) {
     return;
   }
 
@@ -1012,14 +1022,17 @@ async function sendLock() {
       }
       renderOfflineGateState();
       showToast(data.message, "success");
+      if (requireQrForUnlock) {
+        clearSelectedTeacherBoard();
+      }
     } else {
       showToast(data.detail || "Hata oluştu!", "error");
     }
   } catch (err) {
     showToast("Sunucuya ulaşılamadı!", "error");
   } finally {
-    btn.disabled = false;
     btn.textContent = "🔒 Kilitle";
+    applyQrOnlyTeacherPolicy();
     fetchOnlineBoards();
   }
 }
@@ -1028,6 +1041,10 @@ async function sendLock() {
 // ⚡ Tahtayı Kapatma (Güç Kapatma / Shutdown)
 // -------------------------------------------------------------
 function confirmPoweroff() {
+  if (requireQrForUnlock && enforceQrSelectedBoardExpiry()) {
+    showToast("Sınıf seçim süreniz (50 dk) doldu! Lütfen tahtadaki QR kodu tekrar okutun.", "warning");
+    return;
+  }
   const boardId = getSelectedBoardId();
   const pin = document.getElementById("teacherPin").value.trim();
 
@@ -1078,6 +1095,9 @@ async function sendPoweroff() {
     if (res.ok && data.success) {
       showToast(data.message, "success");
       if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
+      if (requireQrForUnlock) {
+        clearSelectedTeacherBoard();
+      }
     } else {
       showToast(data.detail || "Kapatma komutu gönderilemedi!", "error");
     }
@@ -1296,24 +1316,56 @@ function sendFileToBoards() {
 // -------------------------------------------------------------
 // 🏫 Okul / Kurum Adı Yönetimi (Merkezi Yayın)
 // -------------------------------------------------------------
+function clearSelectedTeacherBoard() {
+  selectedBoard = { id: "", name: "", status: "" };
+  localStorage.removeItem("etap_selected_board");
+  localStorage.removeItem("etap_selected_board_name");
+  localStorage.removeItem("etap_selected_board_ts");
+  updateSelectedBoardBadge();
+  applyQrOnlyTeacherPolicy();
+}
+
+function enforceQrSelectedBoardExpiry() {
+  if (!requireQrForUnlock || !selectedBoard.id) return false;
+  const savedTs = Number(localStorage.getItem("etap_selected_board_ts") || "0");
+  if (!savedTs || (Date.now() - savedTs) > QR_BOARD_SESSION_TTL_MS) {
+    clearSelectedTeacherBoard();
+    return true;
+  }
+  return false;
+}
+
 function applyQrOnlyTeacherPolicy() {
+  if (requireQrForUnlock) {
+    enforceQrSelectedBoardExpiry();
+  }
   const unlockBtn = document.getElementById("unlockBtn");
+  const lockBtn = document.getElementById("lockBtn");
+  const powerBtn = document.getElementById("powerBtn");
   const noticeEl = document.getElementById("qrOnlyUnlockNotice");
   const pickerCard = document.getElementById("selectedBoardTrigger");
   const pickerAction = document.getElementById("selectedBoardAction");
+  const hasSelected = Boolean(selectedBoard && selectedBoard.id);
+
   if (requireQrForUnlock) {
     if (unlockBtn) {
       unlockBtn.disabled = true;
+      unlockBtn.classList.add("hidden");
       unlockBtn.textContent = "📷 QR ile Açın";
     }
+    if (lockBtn) lockBtn.disabled = !hasSelected;
+    if (powerBtn) powerBtn.disabled = !hasSelected;
     noticeEl?.classList.remove("hidden");
     pickerCard?.classList.add("qr-locked");
-    if (pickerAction) pickerAction.textContent = "🔒 QR";
+    if (pickerAction) pickerAction.textContent = hasSelected ? "🔒 QR (50 dk)" : "🔒 QR";
   } else {
     if (unlockBtn) {
       unlockBtn.disabled = false;
+      unlockBtn.classList.remove("hidden");
       unlockBtn.textContent = "🔓 Kilidi Aç";
     }
+    if (lockBtn) lockBtn.disabled = false;
+    if (powerBtn) powerBtn.disabled = false;
     noticeEl?.classList.add("hidden");
     pickerCard?.classList.remove("qr-locked");
     if (pickerAction) pickerAction.textContent = "Seç";
