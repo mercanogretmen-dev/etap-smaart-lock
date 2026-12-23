@@ -19,7 +19,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=0.12.1">
+  <link rel="stylesheet" href="style.css?v=0.12.1-ui">
   <!-- Yerel HTML5 QR Code Okuyucu Kütüphanesi (Harici CDN bağımlılığı yok) -->
   <script src="/vendor/html5-qrcode.min.js"></script>
 </head>
@@ -127,6 +127,9 @@
               🔑 PIN
             </button>
           </div>
+          <div id="qrOnlyUnlockNotice" class="hint hidden" style="text-align:center; color:#fbbf24; font-weight:600; margin-top:4px;">
+            🔒 Bu okulda kilit açmak ve tahta seçmek için tahtadaki QR kodu okutmalısınız.
+          </div>
         </div>
       </div>
     </main>
@@ -231,6 +234,24 @@
 
       <!-- ALT SEKME B: TOPLU YÖNETİM, DUYURU & KURUM ADI -->
       <div id="adminSubManageView" class="admin-sub-view">
+        <!-- 4'LÜ KATEGORİ MENÜSÜ -->
+        <div class="admin-menu-grid">
+          <button id="adminMenuBtn-bulk" type="button" class="admin-menu-btn active" onclick="switchAdminManageSection('bulk')">
+            ⚡ Toplu İşlem
+          </button>
+          <button id="adminMenuBtn-comms" type="button" class="admin-menu-btn" onclick="switchAdminManageSection('comms')">
+            📢 Duyuru &amp; Dosya
+          </button>
+          <button id="adminMenuBtn-pardus" type="button" class="admin-menu-btn" onclick="switchAdminManageSection('pardus')">
+            🐧 Pardus &amp; Kur
+          </button>
+          <button id="adminMenuBtn-settings" type="button" class="admin-menu-btn" onclick="switchAdminManageSection('settings')">
+            ⚙️ Ayarlar
+          </button>
+        </div>
+
+        <!-- BÖLÜM 1: TOPLU İŞLEM -->
+        <div id="adminManageSec-bulk" class="admin-manage-section">
         <!-- KART 1: TOPLU TAHTA YÖNETİMİ -->
         <div class="card admin-card mb-3" style="margin-bottom: 14px;">
           <h3>⚡ Toplu Tahta Yönetimi</h3>
@@ -254,7 +275,10 @@
             </button>
           </div>
         </div>
+        </div>
 
+        <!-- BÖLÜM 2: DUYURU & DOSYA -->
+        <div id="adminManageSec-comms" class="admin-manage-section hidden">
         <!-- KART 2: MÜDÜR DUYURU & ANONS PANELİ -->
         <div class="card admin-card mb-3" style="margin-bottom: 14px;">
           <h3>📢 Mavi Işıklı Kayan Duyuru & Bağlantı</h3>
@@ -334,7 +358,10 @@
             📤 Masaüstüne Gönder
           </button>
         </div>
+        </div>
 
+        <!-- BÖLÜM 3: AYARLAR -->
+        <div id="adminManageSec-settings" class="admin-manage-section hidden">
         <!-- KART 4: OKUL / KURUM ADI BELİRLEME -->
         <div class="card admin-card" style="margin-bottom: 14px;">
           <h3>🏫 Okul / Kurum Adı Belirleme</h3>
@@ -402,9 +429,12 @@
             </button>
           </div>
         </div>
+        </div>
 
+        <!-- BÖLÜM 4: PARDUS & PROGRAM KUR -->
+        <div id="adminManageSec-pardus" class="admin-manage-section hidden">
         <!-- KART 7: PARDUS GÜNCELLEME & GÜVENLİ PROGRAM KURUCU -->
-        <div class="card admin-card" style="margin-top: 14px;">
+        <div class="card admin-card">
           <h3>🐧 Pardus Sistem Güncelleme &amp; Program Kur</h3>
           <p class="hint">Tahtalardaki Pardus paket güncellemelerini denetleyin, uygulayın veya depo programlarını (<code>vlc</code>, <code>gimp</code> vb.) tek tıkla kurun/kaldırın.</p>
 
@@ -447,6 +477,7 @@
           <button type="button" class="btn btn-secondary" onclick="openRemoteExecUnlockOnly()" style="margin-top:8px;">
             🔐 Uçbirim / Kurulum Yetkisini Aç (2FA)
           </button>
+        </div>
         </div>
       </div>
       </div>
@@ -604,6 +635,6 @@
     <div id="toast" class="toast hidden"></div>
   </div>
 
-  <script src="app.js?v=0.12.1"></script>
+  <script src="app.js?v=0.12.1-ui"></script>
 </body>
 </html>

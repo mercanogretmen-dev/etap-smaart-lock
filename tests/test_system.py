@@ -1843,6 +1843,72 @@ class TestEtapSmartLockSystem(unittest.TestCase):
             config.REMOTE_EXEC_PIN = orig_exec_pin
             rate_limiter.reset()
 
+    # -------------------------------------------------------------------------
+    # 19. Tekil İdare Kilidi/Kapatma, Kategori Menüsü & QR-Zorunlu Bayrağı Testi
+    # -------------------------------------------------------------------------
+    def test_19_admin_single_board_controls_and_qr_policy(self):
+        """İdare tekil lock/unlock/poweroff uç noktalarını, require_qr_for_unlock bayrağını ve 4'lü kategori menüsünü doğrular."""
+        import json
+
+        # 1. HTML kategori menüsü ve QR-zorunlu bildirim öğeleri
+        res_index = self.client.get("/")
+        self.assertEqual(res_index.status_code, 200)
+        for marker in (
+            "adminManageSec-bulk",
+            "adminManageSec-comms",
+            "adminManageSec-pardus",
+            "adminManageSec-settings",
+            "qrOnlyUnlockNotice",
+        ):
+            self.assertIn(marker, res_index.text)
+
+        # 2. Yetkisiz çağrılar 401 dönmeli
+        self.assertEqual(self.client.post("/api/board/lock", json={"board_id": "x"}).status_code, 401)
+        self.assertEqual(self.client.post("/api/board/unlock", json={"board_id": "x"}).status_code, 401)
+        self.assertEqual(self.client.post("/api/board/poweroff", json={"board_id": "x"}).status_code, 401)
+
+        orig_qr = config.REQUIRE_QR_FOR_UNLOCK
+        rate_limiter.reset()
+        try:
+            config.REQUIRE_QR_FOR_UNLOCK = False
+            self.assertFalse(self.client.get("/api/settings/school").json().get("require_qr_for_unlock"))
+
+            config.REQUIRE_QR_FOR_UNLOCK = True
+            self.assertTrue(self.client.get("/api/settings/school").json().get("require_qr_for_unlock"))
+
+            a_tok = self.client.post("/api/admin/verify", json={"admin_pin": config.ADMIN_PIN}).json()["token"]
+
+            with self.client.websocket_connect("/ws/board/etap-adm-1?name=10-A&version=v0.12.1") as ws:
+                _ = ws.receive_text()
+
+                # REQUIRE_QR_FOR_UNLOCK=true olsa da İdare tekil aç/kilitle/kapat yapabilmeli
+                res_u = self.client.post(
+                    "/api/board/unlock",
+                    headers={"X-Admin-Token": a_tok},
+                    json={"board_id": "etap-adm-1"}
+                )
+                self.assertEqual(res_u.status_code, 200)
+                self.assertEqual(json.loads(ws.receive_text())["action"], "unlock")
+
+                res_l = self.client.post(
+                    "/api/board/lock",
+                    headers={"X-Admin-Token": a_tok},
+                    json={"board_id": "etap-adm-1"}
+                )
+                self.assertEqual(res_l.status_code, 200)
+                self.assertEqual(json.loads(ws.receive_text())["action"], "lock")
+
+                res_p = self.client.post(
+                    "/api/board/poweroff",
+                    headers={"X-Admin-Token": a_tok},
+                    json={"board_id": "etap-adm-1"}
+                )
+                self.assertEqual(res_p.status_code, 200)
+                self.assertEqual(json.loads(ws.receive_text())["action"], "poweroff")
+        finally:
+            config.REQUIRE_QR_FOR_UNLOCK = orig_qr
+            rate_limiter.reset()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

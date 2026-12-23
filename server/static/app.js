@@ -17,6 +17,7 @@ let activePardusBoardName = "";
 let activeExecBoardId = "";
 let activeExecBoardName = "";
 let execStatusCache = { enabled: false, pin_configured: false, ttl_seconds: 300, presets: [] };
+let requireQrForUnlock = false;
 let teacherSessionToken = localStorage.getItem("etap_teacher_token") || "";
 let totpSecret = localStorage.getItem("etap_totp_secret") || "";
 
@@ -46,6 +47,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   updateSelectedBoardBadge();
   renderAdminGateState();
   renderOfflineGateState();
+  fetchSchoolName();
 
   // Eski sürümden kayıtlı öğretmen PIN'i varsa oturum bileti ve TOTP tohumunu al
   if (savedPin && (!teacherSessionToken || !totpSecret)) {
@@ -523,6 +525,10 @@ async function cleanupOfflineBoards() {
 }
 
 function openBoardPickerSheet() {
+  if (requireQrForUnlock) {
+    showToast("Bu okulda tahta seçimi yalnızca QR kod tarayarak yapılır!", "warning");
+    return;
+  }
   const sheet = document.getElementById("boardPickerSheet");
   if (!sheet) return;
   sheet.classList.remove("hidden");
@@ -1290,6 +1296,43 @@ function sendFileToBoards() {
 // -------------------------------------------------------------
 // 🏫 Okul / Kurum Adı Yönetimi (Merkezi Yayın)
 // -------------------------------------------------------------
+function applyQrOnlyTeacherPolicy() {
+  const unlockBtn = document.getElementById("unlockBtn");
+  const noticeEl = document.getElementById("qrOnlyUnlockNotice");
+  const pickerCard = document.getElementById("selectedBoardTrigger");
+  const pickerAction = document.getElementById("selectedBoardAction");
+  if (requireQrForUnlock) {
+    if (unlockBtn) {
+      unlockBtn.disabled = true;
+      unlockBtn.textContent = "📷 QR ile Açın";
+    }
+    noticeEl?.classList.remove("hidden");
+    pickerCard?.classList.add("qr-locked");
+    if (pickerAction) pickerAction.textContent = "🔒 QR";
+  } else {
+    if (unlockBtn) {
+      unlockBtn.disabled = false;
+      unlockBtn.textContent = "🔓 Kilidi Aç";
+    }
+    noticeEl?.classList.add("hidden");
+    pickerCard?.classList.remove("qr-locked");
+    if (pickerAction) pickerAction.textContent = "Seç";
+  }
+}
+
+function switchAdminManageSection(sectionKey) {
+  const keys = ["bulk", "comms", "pardus", "settings"];
+  const target = keys.includes(sectionKey) ? sectionKey : "bulk";
+  keys.forEach(k => {
+    const sec = document.getElementById(`adminManageSec-${k}`);
+    const btn = document.getElementById(`adminMenuBtn-${k}`);
+    if (sec) sec.classList.toggle("hidden", k !== target);
+    if (btn) btn.classList.toggle("active", k === target);
+  });
+  if (target === "settings") fetchBoardKeyStatus();
+  if (target === "pardus") fetchRemoteExecStatus();
+}
+
 async function fetchSchoolName() {
   try {
     const res = await fetch("/api/settings/school");
@@ -1299,6 +1342,8 @@ async function fetchSchoolName() {
       if (input && data.school_name) {
         input.value = data.school_name;
       }
+      requireQrForUnlock = Boolean(data.require_qr_for_unlock);
+      applyQrOnlyTeacherPolicy();
     }
   } catch (e) {
     console.log("Kurum adı çekilemedi:", e);
@@ -1721,7 +1766,33 @@ function renderAdminBoardFleet(boards) {
     }
 
     const actionsDiv = document.createElement("div");
-    actionsDiv.className = "fleet-actions";
+    actionsDiv.className = "fleet-actions-grid";
+
+    const btnLockToggle = document.createElement("button");
+    btnLockToggle.type = "button";
+    if (isUnlocked) {
+      btnLockToggle.className = "btn-board-lock";
+      btnLockToggle.title = "Bu tahtayı kilitle";
+      btnLockToggle.textContent = "🔒 Kilitle";
+    } else {
+      btnLockToggle.className = "btn-board-unlock";
+      btnLockToggle.title = "Bu tahtanın kilidini aç";
+      btnLockToggle.textContent = "🔓 Aç";
+    }
+    btnLockToggle.addEventListener("click", () => triggerSingleBoardLockToggle(b.id, displayName, isUnlocked));
+
+    const btnPower = document.createElement("button");
+    btnPower.type = "button";
+    btnPower.className = "btn-board-power";
+    btnPower.title = "Bu tahtayı kapat (shutdown)";
+    btnPower.textContent = "⏻ Kapat";
+    btnPower.addEventListener("click", () => triggerSingleBoardPoweroff(b.id, displayName));
+
+    const btnShot = document.createElement("button");
+    btnShot.type = "button";
+    btnShot.className = "btn-screenshot";
+    btnShot.textContent = "📸 Ekran";
+    btnShot.addEventListener("click", () => openScreenshotModal(b.id, displayName));
 
     const btnUpdate = document.createElement("button");
     btnUpdate.type = "button";
@@ -1729,12 +1800,6 @@ function renderAdminBoardFleet(boards) {
     btnUpdate.title = "Bu tahtayı uzaktan güncelle";
     btnUpdate.textContent = "🔄 Güncelle";
     btnUpdate.addEventListener("click", () => triggerSingleBoardUpdate(b.id, displayName));
-
-    const btnShot = document.createElement("button");
-    btnShot.type = "button";
-    btnShot.className = "btn-screenshot";
-    btnShot.textContent = "📸 Ekranı Gör";
-    btnShot.addEventListener("click", () => openScreenshotModal(b.id, displayName));
 
     const btnPardus = document.createElement("button");
     btnPardus.type = "button";
@@ -1750,8 +1815,10 @@ function renderAdminBoardFleet(boards) {
     btnExec.textContent = "💻 Uçbirim";
     btnExec.addEventListener("click", () => openRemoteExecModal(b.id, displayName));
 
-    actionsDiv.appendChild(btnUpdate);
+    actionsDiv.appendChild(btnLockToggle);
+    actionsDiv.appendChild(btnPower);
     actionsDiv.appendChild(btnShot);
+    actionsDiv.appendChild(btnUpdate);
     actionsDiv.appendChild(btnPardus);
     actionsDiv.appendChild(btnExec);
     card.appendChild(actionsDiv);
@@ -2215,6 +2282,62 @@ function confirmBulkUpdate() {
 
   if (confirm("🔄 DİKKAT: Okuldaki çevrimiçi TÜM akıllı tahtalar GitHub'dan en güncel sürüme otomatik güncellenip yeniden başlatılacaktır.\n\nDevam etmek istiyor musunuz?")) {
     triggerBulkAction("update");
+  }
+}
+
+async function triggerSingleBoardLockToggle(boardId, boardName, isCurrentlyUnlocked) {
+  const adminToken = getAdminTokenValue();
+  if (!adminToken) {
+    logoutAdminPanel(true);
+    showToast("Lütfen önce İdare girişi yapınız!", "error");
+    return;
+  }
+  const endpoint = isCurrentlyUnlocked ? "/api/board/lock" : "/api/board/unlock";
+  try {
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: getAdminHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ board_id: boardId })
+    });
+    const data = await res.json();
+    if (res.ok && data.success) {
+      showToast(data.message, "success");
+      fetchAdminFleet();
+    } else {
+      if (res.status === 401) logoutAdminPanel(true);
+      showToast(data.detail || "İşlem gerçekleştirilemedi!", "error");
+    }
+  } catch (err) {
+    showToast("Sunucu hatası: " + err, "error");
+  }
+}
+
+async function triggerSingleBoardPoweroff(boardId, boardName) {
+  const adminToken = getAdminTokenValue();
+  if (!adminToken) {
+    logoutAdminPanel(true);
+    showToast("Lütfen önce İdare girişi yapınız!", "error");
+    return;
+  }
+  if (!confirm(`⏻ '${boardName}' tahtası tamamen kapatılacaktır (shutdown).\n\nOnaylıyor musunuz?`)) {
+    return;
+  }
+  try {
+    const res = await fetch("/api/board/poweroff", {
+      method: "POST",
+      headers: getAdminHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ board_id: boardId })
+    });
+    const data = await res.json();
+    if (res.ok && data.success) {
+      showToast(data.message, "success");
+      fetchAdminFleet();
+    } else {
+      if (res.status === 401) logoutAdminPanel(true);
+      showToast(data.detail || "Kapatma komutu gönderilemedi!", "error");
+    }
+  } catch (err) {
+    showToast("Sunucu hatası: " + err, "error");
   }
 }
 

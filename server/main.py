@@ -1557,10 +1557,11 @@ async def clear_broadcast_announcement(req: BroadcastClearRequest, request: Requ
 
 @app.get("/api/settings/school")
 async def get_school_settings():
-    """Tüm tahtalarda görüntülenen okul/kurum adını döndürür"""
+    """Tüm tahtalarda görüntülenen okul/kurum adını ve yalnızca-QR politikasını döndürür"""
     return {
         "success": True,
-        "school_name": manager.school_name
+        "school_name": manager.school_name,
+        "require_qr_for_unlock": bool(getattr(config, "REQUIRE_QR_FOR_UNLOCK", False)),
     }
 
 @app.post("/api/settings/school")
@@ -1929,6 +1930,53 @@ async def update_single_board(req: BoardUpdateRequest, request: Request):
         "board_id": target_id,
         "message": f"'{manager.board_names.get(target_id, target_id)}' tahtasına uzaktan güncelleme komutu gönderildi! 🔄"
     }
+
+
+@app.post("/api/board/lock")
+async def admin_lock_single_board(req: BoardUpdateRequest, request: Request):
+    """İdare panelinden seçili tek bir tahtayı kilitler."""
+    require_admin_auth(request, req.admin_pin)
+    target_id = manager.find_board(req.board_id)
+    if not target_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"'{req.board_id}' tahtası şu anda çevrimdışı.")
+    sent = await manager.send_to_board(target_id, {"action": "lock", "by": "admin", "timestamp": time.time()})
+    if not sent:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Tahtaya kilitleme komutu iletilemedi.")
+    board_name = manager.board_names.get(target_id, target_id)
+    manager.board_status[target_id] = "locked"
+    audit_logger.record("board_lock", get_client_ip(request), f"admin board={target_id} ({board_name})")
+    return {"success": True, "board_id": target_id, "message": f"'{board_name}' tahtası kilitlendi! 🔒"}
+
+
+@app.post("/api/board/unlock")
+async def admin_unlock_single_board(req: BoardUpdateRequest, request: Request):
+    """İdare panelinden seçili tek bir tahtanın kilidini açar (REQUIRE_QR_FOR_UNLOCK'tan etkilenmez)."""
+    require_admin_auth(request, req.admin_pin)
+    target_id = manager.find_board(req.board_id)
+    if not target_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"'{req.board_id}' tahtası şu anda çevrimdışı.")
+    sent = await manager.send_to_board(target_id, {"action": "unlock", "by": "admin", "timestamp": time.time()})
+    if not sent:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Tahtaya kilit açma komutu iletilemedi.")
+    board_name = manager.board_names.get(target_id, target_id)
+    manager.board_status[target_id] = "unlocked"
+    audit_logger.record("board_unlock", get_client_ip(request), f"admin board={target_id} ({board_name})")
+    return {"success": True, "board_id": target_id, "message": f"'{board_name}' tahtasının kilidi açıldı! 🔓"}
+
+
+@app.post("/api/board/poweroff")
+async def admin_poweroff_single_board(req: BoardUpdateRequest, request: Request):
+    """İdare panelinden seçili tek bir tahtayı kapatır (shutdown)."""
+    require_admin_auth(request, req.admin_pin)
+    target_id = manager.find_board(req.board_id)
+    if not target_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"'{req.board_id}' tahtası şu anda çevrimdışı.")
+    sent = await manager.send_to_board(target_id, {"action": "poweroff", "by": "admin", "timestamp": time.time()})
+    if not sent:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Tahtaya kapatma komutu iletilemedi.")
+    board_name = manager.board_names.get(target_id, target_id)
+    audit_logger.record("board_poweroff", get_client_ip(request), f"admin board={target_id} ({board_name})")
+    return {"success": True, "board_id": target_id, "message": f"'{board_name}' tahtasına kapatma emri gönderildi! ⏻"}
 
 
 # -------------------------------------------------------------
