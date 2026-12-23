@@ -120,8 +120,8 @@ exit 0
 
     # 3. DEBIAN/prerm
     prerm_content = """#!/usr/bin/env bash
-pkill -9 -f kilit_ekrani.py 2>/dev/null || true
-pkill -9 -f tahta-kilit 2>/dev/null || true
+# Sadece çalışan kilit_ekrani.py sürecini kapat (dpkg / prerm kendini öldürmesin!)
+pkill -9 -f '/opt/etap-smartlock/[k]ilit_ekrani.py' 2>/dev/null || true
 rm -f /tmp/tahta_kilit_*.lock /tmp/tahta_kilit*.lock 2>/dev/null || true
 exit 0
 """.replace("\r\n", "\n").encode("utf-8")
